@@ -1,9 +1,10 @@
 #![windows_subsystem = "windows"]
 //! Spill: your screens and your music, spilling light onto the wall.
 //!
-//!   spill.exe [--tray] [--shot FILE.bmp [mode] [page]]
+//!   spill.exe [--tray] [--shot FILE.bmp [mode] [page]] [--demo FOLDER]
 
 mod capture;
+mod demo;
 mod engine;
 mod logic;
 
@@ -205,6 +206,50 @@ fn show_sides(app: &App, s: &Settings) {
     }
 }
 
+/// Show what the engine is doing right now.
+fn paint_window(app: &App, leds: &VecModel<Led>, state: &engine::State) {
+    let s = &state.settings;
+    let colors = if state.colors.len() == LEDS { state.colors.clone() } else { vec![[0.0; 3]; LEDS] };
+    let spots: Vec<_> = positions(s).into_iter().map(on_stage).zip(colors).collect();
+    for (i, &((x, y), c)) in spots.iter().enumerate() {
+        let lit = c.iter().any(|&v| v >= 1.0);
+        leds.set_row_data(i, Led { x, y, color: if lit { colour(c) } else { colour(rgb(0x2c313c)) } });
+    }
+    app.set_glow(glow(&spots));
+    if let Some([left, right]) = &state.frames {
+        app.set_left_screen(picture(left));
+        app.set_right_screen(picture(right));
+    }
+    let listening = matches!(s.mode, Mode::Music | Mode::Both);
+    app.set_bars(ModelRc::new(VecModel::from(if listening { state.sound.bands.to_vec() } else { vec![] })));
+    let warning = !state.status.is_empty();
+    app.set_warning(warning);
+    app.set_status(if warning {
+        state.status.as_str().into()
+    } else if listening {
+        state.device.as_str().into()
+    } else {
+        "Lights connected".into()
+    });
+}
+
+/// The lists the window offers to pick from.
+fn fill_choices(app: &App) {
+    app.set_styles(ModelRc::new(VecModel::from(STYLES.map(|s| SharedString::from(s.0)).to_vec())));
+    let names = ["Orange", "Warm white", "White", "Red", "Violet", "Blue", "Teal", "Green"];
+    app.set_swatch_names(ModelRc::new(VecModel::from(names.map(SharedString::from).to_vec())));
+    app.set_swatches(ModelRc::new(VecModel::from(SWATCHES.map(|c| colour(rgb(c))).to_vec())));
+    let palettes: Vec<Palette> = PALETTES
+        .iter()
+        .map(|(name, c)| Palette {
+            name: (*name).into(),
+            a: colour(rgb(c.first().copied().unwrap_or(0x36c5ff))),
+            b: colour(rgb(c.get(2).copied().unwrap_or(0xff7a45))),
+        })
+        .collect();
+    app.set_palettes(ModelRc::new(VecModel::from(palettes)));
+}
+
 fn save_bmp(path: &str, app: &App) {
     let Ok(shot) = app.window().take_snapshot() else { return };
     let (w, h) = (shot.width(), shot.height());
@@ -221,6 +266,10 @@ fn save_bmp(path: &str, app: &App) {
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let shot: Vec<String> = args.iter().position(|a| a == "--shot").map(|i| args[i + 1..].to_vec()).unwrap_or_default();
+
+    if let Some(i) = args.iter().position(|a| a == "--demo") {
+        return demo::run(args.get(i + 1).map_or("demo", |s| s.as_str()));
+    }
 
     // one copy only: a second launch just asks the first to show itself
     let (_mutex, open_event) = unsafe {
@@ -249,19 +298,7 @@ fn main() -> anyhow::Result<()> {
     app.set_leds(ModelRc::from(leds.clone()));
     app.set_animate_ui(animations_on());
     app.set_at_startup(autostart(None));
-    app.set_styles(ModelRc::new(VecModel::from(STYLES.map(|s| SharedString::from(s.0)).to_vec())));
-    let names = ["Orange", "Warm white", "White", "Red", "Violet", "Blue", "Teal", "Green"];
-    app.set_swatch_names(ModelRc::new(VecModel::from(names.map(SharedString::from).to_vec())));
-    app.set_swatches(ModelRc::new(VecModel::from(SWATCHES.map(|c| colour(rgb(c))).to_vec())));
-    let palettes: Vec<Palette> = PALETTES
-        .iter()
-        .map(|(name, c)| Palette {
-            name: (*name).into(),
-            a: colour(rgb(c.first().copied().unwrap_or(0x36c5ff))),
-            b: colour(rgb(c.get(2).copied().unwrap_or(0xff7a45))),
-        })
-        .collect();
-    app.set_palettes(ModelRc::new(VecModel::from(palettes)));
+    fill_choices(&app);
     {
         let s = shared.state.lock().unwrap().settings.clone();
         show_settings(&app, &s);
@@ -373,30 +410,7 @@ fn main() -> anyhow::Result<()> {
             if !visible {
                 return;
             }
-            let state = shared.state.lock().unwrap();
-            let s = &state.settings;
-            let colors = if state.colors.len() == LEDS { state.colors.clone() } else { vec![[0.0; 3]; LEDS] };
-            let spots: Vec<_> = positions(s).into_iter().map(on_stage).zip(colors).collect();
-            for (i, &((x, y), c)) in spots.iter().enumerate() {
-                let lit = c.iter().any(|&v| v >= 1.0);
-                leds.set_row_data(i, Led { x, y, color: if lit { colour(c) } else { colour(rgb(0x2c313c)) } });
-            }
-            app.set_glow(glow(&spots));
-            if let Some([left, right]) = &state.frames {
-                app.set_left_screen(picture(left));
-                app.set_right_screen(picture(right));
-            }
-            let listening = matches!(s.mode, Mode::Music | Mode::Both);
-            app.set_bars(ModelRc::new(VecModel::from(if listening { state.sound.bands.to_vec() } else { vec![] })));
-            let warning = !state.status.is_empty();
-            app.set_warning(warning);
-            app.set_status(if warning {
-                state.status.as_str().into()
-            } else if listening {
-                state.device.as_str().into()
-            } else {
-                "Lights connected".into()
-            });
+            paint_window(&app, &leds, &shared.state.lock().unwrap());
         });
     }
 

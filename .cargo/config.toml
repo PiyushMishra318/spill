@@ -1,0 +1,3 @@
+# Bake the C runtime into spill.exe so a fresh PC needs nothing else installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

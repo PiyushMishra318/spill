@@ -39,7 +39,7 @@ pub fn start(shared: Arc<Shared>) -> thread::JoinHandle<()> {
                 shared.state.lock().unwrap().status = if text.contains("Access is denied") {
                     "Another app is using the lights. Quit Ambit from the system tray.".into()
                 } else {
-                    format!("Can't reach the lights on COM3. Check the USB cable. ({text})")
+                    format!("Can't find the lights. Plug the strip's USB cable in. ({text})")
                 };
                 wait(&shared, Duration::from_secs(1));
             }
@@ -138,7 +138,7 @@ fn heard(shared: &Shared, delay: f32) -> Sound {
 const CALIBRATION: [u32; 5] = [0xa00000, 0x00a000, 0x0000a0, 0x966e00, 0x820096];
 
 /// Returns the colours to ease towards and a gain applied after easing.
-fn target(s: &Settings, frames: &[Frame; 2], sound: Sound, player: &mut Player, now: f32) -> (Vec<Rgb>, f32) {
+pub fn target(s: &Settings, frames: &[Frame; 2], sound: Sound, player: &mut Player, now: f32) -> (Vec<Rgb>, f32) {
     let dim = |c: Rgb| c.map(|v| v * s.brightness);
     match s.mode {
         Mode::Off => (vec![[0.0; 3]; LEDS], 1.0),
@@ -177,8 +177,18 @@ fn target(s: &Settings, frames: &[Frame; 2], sound: Sound, player: &mut Player, 
     }
 }
 
+/// The strip's USB chip is a CH340 (vendor 1A86); Windows numbers its COM port differently on every PC.
+fn find_strip() -> Option<String> {
+    serialport::available_ports()
+        .ok()?
+        .into_iter()
+        .find(|p| matches!(&p.port_type, serialport::SerialPortType::UsbPort(u) if u.vid == 0x1a86))
+        .map(|p| p.port_name)
+}
+
 fn drive(shared: &Shared) -> Result<()> {
-    let mut port = serialport::new("COM3", 460800).timeout(Duration::from_millis(500)).open()?;
+    let name = find_strip().ok_or_else(|| anyhow!("no strip found"))?;
+    let mut port = serialport::new(name, 460800).timeout(Duration::from_millis(500)).open()?;
     let mut screens: Option<Screens> = None;
     let mut frames = [Frame { w: 1, h: 1, rgb: vec![0; 3] }, Frame { w: 1, h: 1, rgb: vec![0; 3] }];
     let mut player = Player::default();
