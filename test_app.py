@@ -1,7 +1,7 @@
 """python test_app.py"""
 import numpy as np
 
-from engine import DEFAULTS, clean, screen_colors, segment_counts
+from engine import DEFAULTS, clean, correct, screen_colors, segment_counts
 
 left = np.zeros((100, 200, 3), np.uint8)
 right = np.zeros_like(left)
@@ -23,4 +23,7 @@ left = np.zeros((100, 240, 3), np.uint8)
 left[:, 80:160] = (9, 9, 9)
 gapped = clean({"counts": [0, 0, 0, 40], "gaps": [[0, 0]] * 3 + [[20, 20], [0, 0]]}, DEFAULTS)
 assert screen_colors([left, right], gapped)[:40] == [(0, 0, 0)] * 40
+dark, white = correct(np.array([[27, 25, 26], [255, 255, 255]]), 2.2, 0.6).tolist()
+assert max(dark) <= 2  # a dark screen leaves the lights nearly off
+assert white[0] == 255 > white[1] > white[2]
 print("ok")

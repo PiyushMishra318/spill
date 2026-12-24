@@ -19,10 +19,12 @@ SEGMENTS = [(1, "bottom", False), (1, "right", True), (1, "top", True),
 CALIBRATION = [(160, 0, 0), (0, 160, 0), (0, 0, 160), (150, 110, 0), (130, 0, 150)]
 
 DEFAULTS = {"mode": "sync", "color": "#ff8a3d", "brightness": 0.7, "smoothing": 0.5,
-            "saturation": 1.2, "depth": 0.08, "counts": [20, 21, 29, 30],
+            "saturation": 1.2, "depth": 0.08,
+            "gamma": 2.2, "warmth": 0.6, "counts": [20, 21, 29, 30],
             # per segment: a cable after N LEDs that is as wide as W LEDs
             "gaps": [[0, 0], [0, 0], [18, 9], [9, 8], [0, 0]]}
-RANGES = {"brightness": (0, 1), "smoothing": (0, 1), "saturation": (0, 2), "depth": (0.02, 0.3)}
+RANGES = {"brightness": (0, 1), "smoothing": (0, 1), "saturation": (0, 2), "depth": (0.02, 0.3),
+          "gamma": (1, 3), "warmth": (0, 1)}
 
 
 def clean(patch, current):
@@ -72,6 +74,12 @@ def grade(rgb, saturation, brightness):
     """rgb: Nx3 floats 0..255."""
     grey = rgb.mean(axis=1, keepdims=True)
     return np.clip(grey + (rgb - grey) * saturation, 0, 255) * brightness
+
+
+def correct(rgb, gamma, warmth):
+    """Screen values -> LED values. LEDs are linear (so darks glow) and their white is blue."""
+    balance = np.array([1.0, 1 - 0.25 * warmth, 1 - 0.45 * warmth])
+    return (255 * (np.clip(rgb, 0, 255) / 255) ** gamma * balance).round().astype(int)
 
 
 class Engine(threading.Thread):
@@ -131,7 +139,10 @@ class Engine(threading.Thread):
             ease = 1.0 if s["mode"] == "calibrate" else 1 - 0.92 * s["smoothing"]
             current += (goal - current) * ease
             self.colors = current.round().astype(int).tolist()
-            port.write(lights.colors(self.colors))
+            # calibration colours go out untouched; the preview always shows screen values
+            out = (self.colors if s["mode"] == "calibrate"
+                   else correct(current, s["gamma"], s["warmth"]).tolist())
+            port.write(lights.colors(out))
             port.reset_input_buffer()  # discard the controller's acks
             self.status = "Connected"
             time.sleep(max(0.0, 1 / 30 - (time.perf_counter() - start)))

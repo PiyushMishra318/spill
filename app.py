@@ -20,7 +20,8 @@ NAME = "dual-ambient"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 MODES = [("sync", "Sync with screens"), ("solid", "One colour"), ("off", "Off")]
 SLIDERS = [("brightness", "Brightness", ("sync", "solid")), ("smoothing", "Smoothing", ("sync",)),
-           ("saturation", "Colour strength", ("sync",)), ("depth", "Screen edge depth", ("sync",))]
+           ("saturation", "Colour strength", ("sync",)), ("depth", "Screen edge depth", ("sync",)),
+           ("gamma", "Deeper darks", ("sync", "solid")), ("warmth", "Warmer white", ("sync", "solid"))]
 SIDES = ["Right monitor, bottom", "Right monitor, right side", "Right monitor, top",
          "Left monitor, top", "Left monitor, left side"]
 
