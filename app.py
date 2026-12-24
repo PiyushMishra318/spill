@@ -28,9 +28,9 @@ SEGMENTS = [(1, "bottom", False), (1, "right", True), (1, "top", True),
 CALIBRATION = [(160, 0, 0), (0, 160, 0), (0, 0, 160), (150, 110, 0), (130, 0, 150)]
 
 DEFAULTS = {"mode": "sync", "color": "#ff8a3d", "brightness": 0.7, "smoothing": 0.5,
-            "saturation": 1.2, "depth": 0.08, "counts": [21, 24, 23, 36],
+            "saturation": 1.2, "depth": 0.08, "counts": [21, 24, 23, 30],
             # per segment: a cable after N LEDs that is as wide as W LEDs
-            "gaps": [[0, 0], [0, 0], [14, 8], [12, 10], [0, 0]]}
+            "gaps": [[0, 0], [0, 0], [14, 8], [11, 8], [0, 0]]}
 RANGES = {"brightness": (0, 1), "smoothing": (0, 1), "saturation": (0, 2), "depth": (0.02, 0.3)}
 
 
