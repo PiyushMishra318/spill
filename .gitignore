@@ -1,7 +1,3 @@
-__pycache__/
-*.pyc
-*.log
-dist/
-build/
-*.spec
-icon.ico
+/target
+/dist
+.scratchpad/

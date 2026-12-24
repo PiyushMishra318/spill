@@ -1,0 +1,299 @@
+import { Slider, SpinBox, CheckBox } from "std-widgets.slint";
+
+export struct Led { x: length, y: length, color: color }
+export struct Tune { key: int, label: string, value: float, low: float, high: float, readout: string, used: bool }
+export struct Side { name: string, swatch: color, leds: int, after: int, width: int }
+export struct Palette { name: string, a: color, b: color }
+
+global Ink {
+    out property <color> text: #eef0f4;
+    out property <color> muted: #9aa3b2;
+    out property <color> bg: #0f1116;
+    out property <color> raised: #1a1d25;
+    out property <color> hover: #252a35;
+    out property <color> focus: #7fb0ff;
+}
+
+// A pick-one or push button: keyboard reachable, responds on press, never animates on keys.
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> quiet;
+    in property <color> dot-a: transparent;
+    in property <color> dot-b: transparent;
+    in property <bool> has-dot;
+    in property <string> label: text;
+    callback clicked;
+    height: 36px;
+    min-width: layout.preferred-width;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: fs.has-focus ? Ink.focus : selected ? Ink.text : transparent;
+    background: touch.pressed ? #14171d : touch.has-hover ? Ink.hover : quiet && !selected ? transparent : Ink.raised;
+    animate background { duration: 120ms; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-checked: selected;
+    accessible-action-default => { clicked(); }
+    layout := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        alignment: center;
+        if has-dot: Rectangle {
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 8px;
+            background: @linear-gradient(135deg, dot-a 0%, dot-b 100%);
+        }
+        if root.text != "": Text {
+            text: root.text;
+            color: quiet && !selected ? Ink.muted : Ink.text;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        width: 0px;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+}
+
+export component App inherits Window {
+    title: "Spill";
+    icon: @image-url("icons/both.svg");
+    width: 900px;
+    height: 690px;
+    background: Ink.bg;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+
+    in property <image> glow;
+    in property <image> left-screen;
+    in property <image> right-screen;
+    in property <[Led]> leds;
+    in property <[float]> bars;
+    in property <string> status;
+    in property <bool> warning;
+    in property <bool> animate-ui: true;
+    property <bool> by-key;
+    in-out property <int> mode;
+    in-out property <int> style;
+    in-out property <int> palette;
+    in-out property <color> solid;
+    in property <[string]> styles;
+    in property <string> style-hint;
+    in property <[Palette]> palettes;
+    in property <[color]> swatches;
+    in property <[string]> swatch-names;
+    in property <[Tune]> tunes;
+    in property <[Side]> sides;
+    in-out property <int> page;     // 0 normal, 1 advanced, 2 corners
+    in-out property <bool> at-startup;
+
+    callback set-mode(int);
+    callback set-style(int);
+    callback set-palette(int);
+    callback set-colour(color);
+    callback tune(int, float);
+    callback recommended();
+    callback set-corner(int, int, int);
+    callback set-page(int);
+    callback set-startup(bool);
+
+    // ---- stage: the dark wall with both monitors on it ----
+    stage := Rectangle {
+        x: 0; y: 0; width: 100%; height: 340px;
+        background: #050609;
+        clip: true;
+        Image { width: 900px; height: 340px; source: root.glow; image-fit: fill; }
+        Rectangle {
+            x: 52px; y: 62px; width: 394px; height: 215px;
+            background: #171a21; border-width: 1px; border-color: #3a404d;
+            Image { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; source: root.left-screen; image-fit: fill; }
+        }
+        Rectangle {
+            x: 454px; y: 62px; width: 394px; height: 215px;
+            background: #171a21; border-width: 1px; border-color: #3a404d;
+            Image { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; source: root.right-screen; image-fit: fill; }
+        }
+        for led in root.leds: Rectangle {
+            x: led.x - 3.5px; y: led.y - 3.5px; width: 7px; height: 7px;
+            border-radius: 3.5px;
+            background: led.color;
+        }
+        for level[i] in root.bars: Rectangle {
+            x: 437px + i * 10px; width: 6px; border-radius: 2px;
+            height: 3px + level * 22px;
+            y: 314px - self.height;
+            background: Ink.text;
+        }
+        Text {
+            y: 316px; width: 100%;
+            horizontal-alignment: center;
+            text: root.status;
+            color: root.warning ? #ffc46b : Ink.muted;
+        }
+    }
+
+    // ---- mode bar with a highlight that slides to the choice ----
+    bar := Rectangle {
+        x: 24px; y: 356px; width: 852px; height: 56px;
+        border-radius: 14px;
+        background: Ink.raised;
+        private property <length> cell: (self.width - 8px) / 5;
+        Rectangle {
+            x: 4px + root.mode * bar.cell; y: 4px; width: bar.cell; height: 48px;
+            border-radius: 10px;
+            background: Ink.text;
+            animate x { duration: root.animate-ui && !root.by-key ? 180ms : 0ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+        }
+        for item[i] in [
+            { name: "Screen", icon: @image-url("icons/screen.svg") },
+            { name: "Screen + music", icon: @image-url("icons/both.svg") },
+            { name: "Music", icon: @image-url("icons/music.svg") },
+            { name: "Colour", icon: @image-url("icons/colour.svg") },
+            { name: "Off", icon: @image-url("icons/off.svg") },
+        ]: Rectangle {
+            x: 4px + i * bar.cell; y: 4px; width: bar.cell; height: 48px;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: key.has-focus ? Ink.focus : transparent;
+            background: area.has-hover && root.mode != i ? #ffffff12 : transparent;
+            accessible-role: tab;
+            accessible-label: item.name;
+            accessible-action-default => { root.set-mode(i); }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                Image {
+                    width: 20px; height: 20px;
+                    y: (parent.height - self.height) / 2;
+                    source: item.icon;
+                    colorize: root.mode == i ? Ink.bg : Ink.text;
+                }
+                Text {
+                    text: item.name;
+                    vertical-alignment: center;
+                    font-weight: 600;
+                    color: root.mode == i ? Ink.bg : Ink.text;
+                }
+            }
+            area := TouchArea { mouse-cursor: pointer; clicked => { root.by-key = false; root.set-mode(i); } }
+            key := FocusScope {
+                width: 0px;
+                key-pressed(e) => {
+                    if e.text == Key.Return || e.text == " " { root.by-key = true; root.set-mode(i); return accept; }
+                    reject
+                }
+            }
+        }
+    }
+
+    // ---- what the chosen mode needs, and nothing else ----
+    if root.page == 0: VerticalLayout {
+        x: 24px; y: 428px; width: 852px; height: 148px;
+        spacing: 10px;
+        alignment: center;
+        if root.mode == 2: HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            for name[i] in root.styles: Chip { text: name; label: "Style " + name; selected: root.style == i; clicked => { root.set-style(i); } }
+        }
+        if root.mode == 2: HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            for p[i] in root.palettes: Chip {
+                text: p.name; label: "Colours " + p.name; has-dot: true; dot-a: p.a; dot-b: p.b;
+                selected: root.palette == i;
+                clicked => { root.set-palette(i); }
+            }
+        }
+        if root.mode == 3: HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            for c[i] in root.swatches: Chip {
+                width: 48px;
+                has-dot: true; dot-a: c; dot-b: c;
+                label: root.swatch-names[i];
+                selected: root.solid == c;
+                clicked => { root.set-colour(c); }
+            }
+        }
+        Text {
+            horizontal-alignment: center;
+            color: Ink.muted;
+            text: root.mode == 0 ? "Lights follow the edges of both screens."
+                : root.mode == 1 ? "Screen colours, brightening and dipping with the sound."
+                : root.mode == 2 ? root.style-hint
+                : root.mode == 3 ? "One colour all the way round."
+                : "The lights are off.";
+        }
+    }
+
+    // ---- advanced: every knob, out of the way until asked for ----
+    if root.page == 1: Rectangle {
+        x: 24px; y: 424px; width: 852px; height: 164px;
+        for t[i] in root.tunes: Rectangle {
+            x: mod(i, 2) * 436px; y: floor(i / 2) * 40px; width: 416px; height: 38px;
+            opacity: t.used ? 1 : 0.35;
+            Text { x: 0; y: 0; text: t.label; }
+            Text { x: parent.width - self.width; y: 0; text: t.readout; color: Ink.muted; }
+            Slider {
+                x: 0; y: 18px; width: parent.width;
+                enabled: t.used;
+                accessible-label: t.label;
+                minimum: t.low; maximum: t.high; value: t.value;
+                changed(v) => { root.tune(t.key, v); }
+            }
+        }
+    }
+    if root.page == 1: Chip {
+        x: 24px; y: 596px; width: self.min-width; text: "Use recommended settings";
+        clicked => { root.recommended(); }
+    }
+
+    // ---- corner calibration ----
+    if root.page == 2: VerticalLayout {
+        x: 24px; y: 420px; width: 852px; height: 216px;
+        spacing: 2px;
+        Text { text: "Change the numbers until each white light sits just past a corner, or where the monitors meet."; color: Ink.muted; }
+        HorizontalLayout {
+            spacing: 12px;
+            Text { horizontal-stretch: 1; text: "Side"; color: Ink.muted; }
+            Text { width: 130px; text: "LEDs"; color: Ink.muted; }
+            Text { width: 130px; text: "Cable after"; color: Ink.muted; }
+            Text { width: 130px; text: "Cable width"; color: Ink.muted; }
+        }
+        for side[i] in root.sides: HorizontalLayout {
+            spacing: 12px;
+            height: 33px;
+            Rectangle { width: 12px; height: 12px; y: 10px; border-radius: 3px; background: side.swatch; }
+            Text { horizontal-stretch: 1; text: side.name; vertical-alignment: center; }
+            SpinBox { width: 130px; enabled: i < 4; minimum: 0; maximum: 120; value: side.leds; accessible-label: side.name + ", LEDs"; edited(v) => { root.set-corner(i, 0, v); } }
+            SpinBox { width: 130px; minimum: 0; maximum: 120; value: side.after; accessible-label: side.name + ", cable after"; edited(v) => { root.set-corner(i, 1, v); } }
+            SpinBox { width: 130px; minimum: 0; maximum: 120; value: side.width; accessible-label: side.name + ", cable width"; edited(v) => { root.set-corner(i, 2, v); } }
+        }
+    }
+
+    // ---- footer ----
+    if root.page == 0: CheckBox {
+        x: 24px; y: 646px;
+        text: "Start when I sign in";
+        checked: root.at-startup;
+        toggled => { root.set-startup(self.checked); }
+    }
+    HorizontalLayout {
+        width: self.preferred-width; x: parent.width - self.width - 24px; y: 640px; height: 36px;
+        spacing: 8px;
+        Chip { quiet: true; selected: root.page == 2; text: root.page == 2 ? "Done lining up" : "Line up corners"; clicked => { root.set-page(root.page == 2 ? 0 : 2); } }
+        Chip { quiet: true; selected: root.page == 1; text: root.page == 1 ? "Close advanced" : "Advanced"; clicked => { root.set-page(root.page == 1 ? 0 : 1); } }
+    }
+}

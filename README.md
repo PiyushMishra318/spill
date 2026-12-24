@@ -1,19 +1,18 @@
-# dual-ambient
+# Spill
 
-Native Windows app that syncs one monitor light strip across two monitors.
-Replaces the Ambit app for a 120-LED strip on a CH340 serial controller (COM3).
+Light that spills off your screens and music, across two monitors. A small native Windows app (Rust)
+for a 120-LED serial strip, replacing Ambit.
 
+```powershell
+cargo test --release
+cargo build --release
+.\install.ps1        # copies to dist\, starts it, and runs it at sign-in
 ```
-pip install -r requirements.txt pyinstaller
-python test_app.py     # checks
-python app.py          # run from source
-python build.py        # dist/dual-ambient/dual-ambient.exe
-```
 
-- Closing the window keeps the lights running; the tray icon opens or quits it.
-- "Start when I sign in" adds it to your startup apps.
-- "Line up corners" sets how many LEDs each side has and where cables interrupt it.
+- **Screen**, **Screen + music**, **Music**, **Colour**, **Off**. Sliders live under **Advanced**.
+- **Line up corners** sets how many LEDs each side has and where cables interrupt it.
+- Closing the window keeps it running in the tray.
 - Quit Ambit first: only one program can use the lights.
-- Settings are kept in `~/.dual-ambient.json`.
+- Settings: `%USERPROFILE%\.spill.json`.
 
-`poc/` holds the experiments that found the protocol (documented in `lights.py`).
+Hardware, protocol and design notes: [docs/knowledge.md](docs/knowledge.md).

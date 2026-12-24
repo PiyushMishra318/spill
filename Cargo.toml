@@ -1,0 +1,32 @@
+[package]
+name = "spill"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+rustfft = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serialport = { version = "4", default-features = false }
+slint = { version = "1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
+tray-icon = "0.29"
+wasapi = "0.28"
+
+[dependencies.windows]
+version = "0.101"
+features = [
+  "Win32_Foundation", "Win32_Security", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm",
+  "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+slint-build = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
