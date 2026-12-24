@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dual-ambient</title>
+<style>
+  :root { color-scheme: dark; --bg:#15171b; --raised:#20232a; --line:#3a3f49; --text:#eceae6; --muted:#a3a9b3; --warn:#ffc46b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
+  main { max-width:860px; margin:0 auto; padding:24px 20px 48px; }
+  header { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:8px; }
+  h1 { font:600 22px/1.2 "Segoe UI Variable Display","Segoe UI",sans-serif; margin:0; }
+  h2 { font-size:16px; margin:0 0 4px; }
+  p { margin:0; color:var(--muted); max-width:62ch; }
+  #status { font-variant-numeric:tabular-nums; }
+  #status.bad { color:var(--warn); }
+  svg { display:block; width:100%; height:auto; margin:20px 0; }
+  .screen { fill:var(--raised); }
+  .label { fill:var(--muted); font-size:14px; text-anchor:middle; }
+  .modes { border:0; padding:0; margin:0 0 24px; display:flex; flex-wrap:wrap; gap:4px; }
+  .modes label { cursor:pointer; }
+  .modes input { position:absolute; opacity:0; }
+  .modes span { display:block; padding:8px 20px; border-radius:999px; background:var(--raised); }
+  .modes input:checked + span { background:var(--text); color:var(--bg); font-weight:600; }
+  input:focus-visible + span, :is(button,input,summary):focus-visible { outline:2px solid var(--text); outline-offset:3px; }
+  .controls { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:16px 40px; }
+  .controls label { display:grid; grid-template-columns:1fr auto; gap:2px; }
+  input[type=range] { grid-column:1/-1; width:100%; accent-color:var(--text); }
+  output { color:var(--muted); font-variant-numeric:tabular-nums; }
+  input[type=color] { width:56px; height:32px; border:0; padding:0; background:none; }
+  [hidden] { display:none !important; }
+  details { margin-top:32px; border-top:1px solid var(--line); padding-top:16px; }
+  summary { cursor:pointer; font-weight:600; }
+  .steps { display:grid; gap:10px; margin:16px 0; }
+  .step { display:grid; grid-template-columns:14px 1fr auto; align-items:center; gap:12px; }
+  .fields { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; color:var(--muted); font-size:13px; }
+  .fields input { width:68px; }
+  .swatch { width:14px; height:14px; border-radius:3px; }
+  button, input[type=number] { font:inherit; color:inherit; background:var(--raised); border:1px solid var(--line); border-radius:6px; padding:6px 12px; }
+  button { cursor:pointer; }
+  input[type=number] { width:84px; }
+  footer { margin-top:32px; }
+</style>
+<main>
+  <header>
+    <h1>dual-ambient</h1>
+    <p id="status" role="status">Connecting</p>
+  </header>
+
+  <svg viewBox="0 0 800 270" role="img" aria-label="Your two monitors and the colour of every light around them">
+    <rect class="screen" x="30" y="30" width="366" height="206" rx="4"/>
+    <rect class="screen" x="404" y="30" width="366" height="206" rx="4"/>
+    <text class="label" x="213" y="138">Left monitor</text>
+    <text class="label" x="587" y="138">Right monitor</text>
+    <g id="leds"></g>
+  </svg>
+
+  <fieldset class="modes" aria-label="What the lights do">
+    <label><input type="radio" name="mode" value="sync"><span>Sync with screens</span></label>
+    <label><input type="radio" name="mode" value="solid"><span>One colour</span></label>
+    <label><input type="radio" name="mode" value="off"><span>Off</span></label>
+  </fieldset>
+
+  <div class="controls">
+    <label data-for="solid">Colour <input type="color" id="color"></label>
+    <label data-for="sync solid">Brightness <output></output><input type="range" id="brightness" min="0" max="1" step="0.01"></label>
+    <label data-for="sync">Smoothing <output></output><input type="range" id="smoothing" min="0" max="1" step="0.01"></label>
+    <label data-for="sync">Colour strength <output></output><input type="range" id="saturation" min="0" max="2" step="0.05"></label>
+    <label data-for="sync">How far into the screen to look <output></output><input type="range" id="depth" min="0.02" max="0.3" step="0.01"></label>
+  </div>
+
+  <details id="calibrate">
+    <summary>Line the lights up with the corners</summary>
+    <p>While this is open, each side of your strip shows its own colour. Change the LED counts until every colour changes exactly at a corner. Cable width is measured in LEDs; use 0 where there is no cable.</p>
+    <div class="steps" id="steps"></div>
+  </details>
+
+  <footer><button id="quit">Turn off lights and quit</button></footer>
+</main>
+<script>
+const $ = q => document.querySelector(q);
+const NAMES = ["Right monitor, bottom", "Right monitor, right side", "Right monitor, top",
+               "Left monitor, top", "Left monitor, left side"];
+const CAL = ["#d33", "#2b2", "#36f", "#da0", "#b3d"];
+const send = (body, path = "/settings") =>
+  fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+
+// where each wiring segment sits on the drawing: [x1, y1, x2, y2]
+const PATHS = [[404,250,770,250], [784,236,784,30], [770,16,404,16], [396,16,30,16], [16,30,16,236]];
+let dots = [], drawn = "";
+function draw(counts, gaps) {
+  const g = $("#leds");
+  g.replaceChildren(); dots = [];
+  counts.forEach((n, s) => {
+    const [x1, y1, x2, y2] = PATHS[s];
+    for (let i = 0; i < n; i++) {
+      const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      const [after, width] = gaps[s];
+      const t = (i + 0.5 + (i >= after ? width : 0)) / (n + width);
+      c.setAttribute("cx", x1 + (x2 - x1) * t);
+      c.setAttribute("cy", y1 + (y2 - y1) * t);
+      c.setAttribute("r", 5);
+      g.append(c); dots.push(c);
+    }
+  });
+}
+
+NAMES.forEach((name, i) => {
+  const row = document.createElement("div");
+  row.className = "step";
+  row.innerHTML = `<span class="swatch" style="background:${CAL[i]}"></span><span>${name}</span>
+    <span class="fields">
+      <label>LEDs <input class="count" type="number" min="0" max="120" ${i === 4 ? "disabled" : ""}></label>
+      <label>Cable after <input class="gap" type="number" min="0" max="120"></label>
+      <label>Cable width <input class="gap" type="number" min="0" max="120"></label>
+    </span>`;
+  $("#steps").append(row);
+});
+const numbers = [...document.querySelectorAll("#steps .count")];
+const gapInputs = [...document.querySelectorAll("#steps .gap")];
+const whole = el => Math.max(0, parseInt(el.value) || 0);
+gapInputs.forEach(el => el.addEventListener("input", () => {
+  const v = gapInputs.map(whole);
+  send({gaps: [0, 1, 2, 3, 4].map(i => [v[2 * i], v[2 * i + 1]])});
+}));
+numbers.slice(0, 4).forEach(el => el.addEventListener("input", () => {
+  send({counts: numbers.slice(0, 4).map(whole)});
+}));
+
+let mode = "sync", loaded = false;
+function show() {
+  document.querySelectorAll("[data-for]").forEach(el => el.hidden = !el.dataset.for.split(" ").includes(mode));
+}
+document.querySelectorAll("[name=mode]").forEach(r => r.onchange = () => {
+  mode = r.value; $("#calibrate").open = false; send({mode}); show();
+});
+$("#calibrate").ontoggle = e => {
+  if (e.target.open) send({mode: "calibrate"});
+  else if (loaded) send({mode});
+};
+const readout = el => {
+  const out = el.parentElement.querySelector("output");
+  if (out) out.textContent = Math.round(el.value * 100) + "%";
+};
+document.querySelectorAll(".controls input").forEach(el => el.addEventListener("input", () => {
+  readout(el);
+  send({[el.id]: el.type === "range" ? Number(el.value) : el.value});
+}));
+$("#quit").onclick = async () => {
+  await send({}, "/quit"); stopped = true;
+  $("#status").textContent = "Closed. Run start.cmd to open it again.";
+};
+
+let stopped = false;
+async function poll() {
+  if (stopped) return;
+  try {
+    const state = await (await fetch("/state")).json();
+    const s = state.settings;
+    if (!loaded) {
+      loaded = true;
+      mode = s.mode === "calibrate" ? "sync" : s.mode;
+      $(`[name=mode][value=${mode}]`).checked = true;
+      document.querySelectorAll(".controls input").forEach(el => { el.value = s[el.id]; readout(el); });
+      show();
+    }
+    const shape = JSON.stringify([state.counts, s.gaps]);
+    if (drawn !== shape) { drawn = shape; draw(state.counts, s.gaps); }
+    gapInputs.forEach((n, i) => { if (document.activeElement !== n) n.value = s.gaps[i >> 1][i % 2]; });
+    numbers.forEach((n, i) => { if (document.activeElement !== n) n.value = state.counts[i]; });
+    state.colors.forEach((c, i) => dots[i].setAttribute("fill", `rgb(${c})`));
+    const ok = state.status === "Connected";
+    const text = ok ? `Connected, ${state.fps} updates a second` : state.status;
+    $("#status").className = ok ? "" : "bad";
+    if (!ok || !$("#status").textContent.startsWith("Connected")) $("#status").textContent = text;
+  } catch {
+    $("#status").textContent = "The app isn't running. Run start.cmd.";
+    $("#status").className = "bad";
+  }
+  setTimeout(poll, 100);
+}
+poll();
+</script>
+</html>
