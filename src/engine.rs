@@ -3,7 +3,7 @@ use crate::capture::Screens;
 use crate::logic::*;
 use anyhow::{anyhow, Result};
 use std::collections::VecDeque;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -177,18 +177,38 @@ pub fn target(s: &Settings, frames: &[Frame; 2], sound: Sound, player: &mut Play
     }
 }
 
-/// The strip's USB chip is a CH340 (vendor 1A86); Windows numbers its COM port differently on every PC.
-fn find_strip() -> Option<String> {
-    serialport::available_ports()
-        .ok()?
-        .into_iter()
-        .find(|p| matches!(&p.port_type, serialport::SerialPortType::UsbPort(u) if u.vid == 0x1a86))
-        .map(|p| p.port_name)
+/// Plenty of gadgets (3D printers, Arduinos) share the strip's USB chip (CH340, vendor 1A86),
+/// so only a device that answers the "who are you" message like the strip gets any colours.
+/// Windows numbers COM ports differently on every PC, hence the search.
+fn open_strip() -> Result<Box<dyn serialport::SerialPort>> {
+    let mut last = anyhow!("no strip found");
+    for found in serialport::available_ports()? {
+        if !matches!(&found.port_type, serialport::SerialPortType::UsbPort(u) if u.vid == 0x1a86) {
+            continue;
+        }
+        let answer = || -> Result<Box<dyn serialport::SerialPort>> {
+            let mut port = serialport::new(&found.port_name, 460800).timeout(Duration::from_millis(500)).open()?;
+            port.clear(serialport::ClearBuffer::Input)?;
+            port.write_all(&INFO_QUERY)?;
+            let mut reply = [0u8; 3];
+            port.read_exact(&mut reply)?;
+            if reply != [0xAA, 0x55, 0x00] {
+                return Err(anyhow!("that device is not the strip"));
+            }
+            Ok(port)
+        };
+        match answer() {
+            Ok(port) => return Ok(port),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
+const INFO_QUERY: [u8; 7] = [0xAA, 0x55, 0x00, 0x00, 0x00, 0x0D, 0x0A];
+
 fn drive(shared: &Shared) -> Result<()> {
-    let name = find_strip().ok_or_else(|| anyhow!("no strip found"))?;
-    let mut port = serialport::new(name, 460800).timeout(Duration::from_millis(500)).open()?;
+    let mut port = open_strip()?;
     let mut screens: Option<Screens> = None;
     let mut frames = [Frame { w: 1, h: 1, rgb: vec![0; 3] }, Frame { w: 1, h: 1, rgb: vec![0; 3] }];
     let mut player = Player::default();

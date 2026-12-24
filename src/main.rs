@@ -316,10 +316,8 @@ fn main() -> anyhow::Result<()> {
                 state.settings = state.settings.clone().sane();
                 state.settings.clone()
             };
-            if s.mode != Mode::Calibrate {
-                if let Ok(text) = serde_json::to_string_pretty(&s) {
-                    let _ = std::fs::write(config_path(), text);
-                }
+            if let Ok(text) = serde_json::to_string_pretty(&s) {
+                let _ = std::fs::write(config_path(), text);
             }
             if let Some(app) = weak.upgrade() {
                 if s.mode != Mode::Calibrate {

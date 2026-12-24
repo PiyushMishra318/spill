@@ -83,6 +83,14 @@ Windows **Settings** → **Apps** → **Installed apps** → **Spill** → **Uni
 
 ---
 
+## Make it your own
+
+**Forks are very welcome.** Different strip, one monitor, three monitors, new effects: press **Fork**
+and change whatever you like, under the [MIT licence](LICENSE).
+
+This project does **not accept pull requests** or other contributions back. Please keep your changes
+in your fork.
+
 ## For programmers
 
 Rust with a Slint interface. You need Rust and the Visual Studio C++ build tools.
