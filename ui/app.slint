@@ -69,7 +69,7 @@ component Chip inherits Rectangle {
 
 export component App inherits Window {
     title: "Spill";
-    icon: @image-url("icons/both.svg");
+    icon: @image-url("icons/app.png");
     width: 900px;
     height: 690px;
     background: Ink.bg;
@@ -254,7 +254,10 @@ export component App inherits Window {
             opacity: t.used ? 1 : 0.35;
             Text { x: 0; y: 0; text: t.label; }
             Text { x: parent.width - self.width; y: 0; text: t.readout; color: Ink.muted; }
-            Slider {
+            // dragging breaks the value binding, so push later changes (recommended, reset) in by hand
+            property <float> wanted: t.value;
+            changed wanted => { knob.value = self.wanted; }
+            knob := Slider {
                 x: 0; y: 18px; width: parent.width;
                 enabled: t.used;
                 accessible-label: t.label;
@@ -285,7 +288,7 @@ export component App inherits Window {
             height: 33px;
             Rectangle { width: 12px; height: 12px; y: 10px; border-radius: 3px; background: side.swatch; }
             Text { horizontal-stretch: 1; text: side.name; vertical-alignment: center; }
-            SpinBox { width: 130px; enabled: i < 4; minimum: 0; maximum: 120; value: side.leds; accessible-label: side.name + ", LEDs"; edited(v) => { root.set-corner(i, 0, v); } }
+            SpinBox { width: 130px; enabled: i < 4; minimum: 0; maximum: i < 4 ? side.leds + root.sides[4].leds : 120; value: side.leds; accessible-label: side.name + ", LEDs"; edited(v) => { root.set-corner(i, 0, v); } }
             SpinBox { width: 130px; minimum: 0; maximum: 120; value: side.after; accessible-label: side.name + ", cable after"; edited(v) => { root.set-corner(i, 1, v); } }
             SpinBox { width: 130px; minimum: 0; maximum: 120; value: side.width; accessible-label: side.name + ", cable width"; edited(v) => { root.set-corner(i, 2, v); } }
         }
@@ -293,14 +296,15 @@ export component App inherits Window {
 
     // ---- help: what is wrong, in plain words ----
     if root.page == 3: VerticalLayout {
-        x: 24px; y: 428px; width: 852px;
+        x: 24px; y: 428px; width: 852px; height: 200px;
         spacing: 10px;
+        alignment: start;
         for check in root.checks: HorizontalLayout {
             spacing: 12px;
-            height: 24px;
+            min-height: 24px;
             Text { width: 70px; text: check.name; vertical-alignment: center; font-weight: 600; }
             Text { width: 80px; text: check.fine ? "OK" : "Problem"; color: check.fine ? #5fd38d : #ffc46b; vertical-alignment: center; }
-            Text { horizontal-stretch: 1; text: check.found; color: Ink.muted; vertical-alignment: center; overflow: elide; }
+            Text { horizontal-stretch: 1; text: check.found; color: Ink.muted; vertical-alignment: center; wrap: word-wrap; }
         }
         HorizontalLayout {
             alignment: start;
@@ -318,7 +322,7 @@ export component App inherits Window {
     if root.page == 0: CheckBox {
         x: 24px; y: 646px;
         text: "Start when I sign in";
-        checked: root.at-startup;
+        checked <=> root.at-startup;
         toggled => { root.set-startup(self.checked); }
     }
     HorizontalLayout {

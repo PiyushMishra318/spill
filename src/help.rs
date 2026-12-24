@@ -6,10 +6,12 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
 
 /// (what was checked, is it fine, what was found or what to do)
 pub fn checks(state: &State) -> Vec<(&'static str, bool, String)> {
-    let lights = if state.status.is_empty() {
-        (true, format!("Connected on {}", state.port))
-    } else {
+    let lights = if !state.status.is_empty() {
         (false, state.status.clone())
+    } else if state.port.is_empty() {
+        (false, "Still looking. Check again in a moment".to_string())
+    } else {
+        (true, format!("Connected on {}", state.port))
     };
     let screens = unsafe { GetSystemMetrics(SM_CMONITORS) };
     let screens = match screens {
@@ -38,7 +40,7 @@ pub fn copy_report(state: &State) -> bool {
         report += &format!("{name}: {} - {found}\r\n", if fine { "OK" } else { "PROBLEM" });
     }
     report += &format!("Settings: {}\r\n", serde_json::to_string(&state.settings).unwrap_or_default());
-    let child = std::process::Command::new("clip").stdin(std::process::Stdio::piped()).creation_flags(0x0800_0000).spawn();
+    let child = std::process::Command::new(crate::system32("clip.exe")).stdin(std::process::Stdio::piped()).creation_flags(0x0800_0000).spawn();
     let Ok(mut child) = child else { return false };
     let wrote = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(report.as_bytes()).is_ok());
     child.wait().is_ok_and(|s| s.success()) && wrote

@@ -3,11 +3,16 @@ use crate::capture::Screens;
 use crate::logic::*;
 use anyhow::{anyhow, Result};
 use std::collections::VecDeque;
+use std::ffi::c_void;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::Power::{PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING};
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+use windows::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_POWERSETTINGCHANGE};
 
 /// What the window and the engine share.
 #[derive(Default)]
@@ -33,18 +38,41 @@ pub struct Shared {
     heard: Mutex<VecDeque<(Instant, Sound)>>,
 }
 
+/// The monitors are off (idle, or the PC is going to sleep), so the lights should be too.
+static DARK: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "system" fn power(_: *const c_void, kind: u32, setting: *const c_void) -> u32 {
+    if kind == PBT_POWERSETTINGCHANGE && !setting.is_null() {
+        DARK.store((*(setting as *const POWERBROADCAST_SETTING)).Data[0] == 0, Relaxed);
+    }
+    0
+}
+
+fn watch_display() {
+    // lives as long as the program, which is why it is leaked
+    let wanted = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { Callback: Some(power), Context: std::ptr::null_mut() }));
+    let mut handle = std::ptr::null_mut();
+    unsafe {
+        let _ = PowerSettingRegisterNotification(&GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_CALLBACK, HANDLE(wanted as *mut _ as *mut _), &mut handle);
+    }
+}
+
 pub fn start(shared: Arc<Shared>) -> thread::JoinHandle<()> {
+    watch_display();
     let ears = shared.clone();
     thread::spawn(move || listen(ears));
     thread::spawn(move || {
         while !shared.stop.load(Relaxed) {
             if let Err(e) = drive(&shared) {
                 let text = e.to_string();
-                shared.state.lock().unwrap().status = if text.contains("Access is denied") {
+                let mut state = shared.state.lock().unwrap();
+                state.port.clear();
+                state.status = if text.contains("Access is denied") {
                     "Another app is using the lights. Quit Ambit from the system tray.".into()
                 } else {
-                    format!("Can't find the lights. Plug the strip's USB cable in. ({text})")
+                    "Can't find the lights. Plug in the strip's USB cable.".into()
                 };
+                drop(state);
                 wait(&shared, Duration::from_secs(1));
             }
         }
@@ -215,7 +243,9 @@ fn drive(shared: &Shared) -> Result<()> {
     let mut port = open_strip()?;
     shared.state.lock().unwrap().port = port.name().unwrap_or_default();
     let mut screens: Option<Screens> = None;
-    let mut frames = [Frame { w: 1, h: 1, rgb: vec![0; 3] }, Frame { w: 1, h: 1, rgb: vec![0; 3] }];
+    let black = || [Frame { w: 1, h: 1, rgb: vec![0; 3] }, Frame { w: 1, h: 1, rgb: vec![0; 3] }];
+    let mut frames = black();
+    let (mut retry, mut failing) = (Instant::now(), None::<Instant>);
     let mut player = Player::default();
     let mut current = vec![[0.0f32; 3]; LEDS];
     let mut sent: Vec<u8> = Vec::new();
@@ -229,12 +259,19 @@ fn drive(shared: &Shared) -> Result<()> {
         let needs_screen = matches!(s.mode, Mode::Sync | Mode::Both)
             || (s.mode == Mode::Music && PALETTES[s.palette].1.is_empty());
         if needs_screen || (watching && tick % 6 == 0) {
-            if screens.is_none() {
+            if screens.is_none() && begin >= retry {
                 screens = Screens::open().ok();
+                retry = begin + Duration::from_secs(1);
             }
             match screens.as_mut().map(Screens::grab) {
-                Some(Ok(f)) => frames = f,
-                _ => screens = None, // locked, unplugged or resolution change: reopen next tick
+                Some(Ok(f)) => (frames, failing) = (f, None),
+                _ => {
+                    screens = None; // locked, unplugged or resolution change: reopen shortly
+                    // don't leave the last desktop glowing behind the lock screen
+                    if failing.get_or_insert(begin).elapsed() > Duration::from_secs(2) {
+                        frames = black();
+                    }
+                }
             }
         } else {
             screens = None; // nothing to look at, let the graphics card rest
@@ -271,6 +308,7 @@ fn drive(shared: &Shared) -> Result<()> {
             }
             _ => frame(&bytes),
         };
+        let packet = if DARK.load(Relaxed) { frame(&[[0; 3]; LEDS]) } else { packet };
         // an unchanged picture only needs a keep-alive
         if packet != sent || sent_at.elapsed() > Duration::from_millis(250) {
             port.write_all(&packet)?;

@@ -19,9 +19,10 @@ OutputDir=..\dist
 OutputBaseFilename=Spill-Setup
 UninstallDisplayIcon={app}\spill.exe
 WizardStyle=modern
+SetupIconFile=..\assets\spill.ico
 
 [Tasks]
-Name: startup; Description: "Start Spill when I sign in"
+Name: startup; Description: "Start Spill when I sign in"; Flags: checkedonce
 Name: desktopicon; Description: "Put a Spill icon on the desktop"; Flags: unchecked
 
 [Files]

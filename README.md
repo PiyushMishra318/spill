@@ -59,6 +59,8 @@ No administrator password is needed, and there is nothing else to install.
 Closing the window does **not** stop Spill. It keeps going as a small icon near the clock
 (you may have to click the **^** arrow to see it). Right-click that icon to change mode or to quit.
 
+The lights go out by themselves when your screens turn off or the PC goes to sleep.
+
 The settings are already chosen for you. If you want to fiddle, click **Advanced**;
 **Use recommended settings** puts everything back.
 

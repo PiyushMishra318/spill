@@ -76,9 +76,14 @@ fn load() -> Settings {
     s.sane()
 }
 
+/// A Windows tool by full path: a bare name would first run a look-alike sitting next to us (say in Downloads).
+pub fn system32(tool: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("System32").join(tool)
+}
+
 /// Run reg.exe without flashing a console.
 fn reg(args: &[&str]) -> bool {
-    std::process::Command::new("reg")
+    std::process::Command::new(system32("reg.exe"))
         .args(args)
         .creation_flags(0x0800_0000)
         .output()
@@ -229,6 +234,8 @@ fn paint_window(app: &App, leds: &VecModel<Led>, state: &engine::State) {
         state.status.as_str().into()
     } else if listening {
         state.device.as_str().into()
+    } else if state.port.is_empty() {
+        "Looking for the lights".into()
     } else {
         "Lights connected".into()
     });
@@ -278,7 +285,10 @@ fn main() -> anyhow::Result<()> {
         let again = GetLastError() == ERROR_ALREADY_EXISTS;
         let event = CreateEventW(None, false, false, w!("Local\\SpillOpen"))?;
         if again {
-            SetEvent(event)?;
+            // a sign-in start that finds us running stays quiet
+            if !args.iter().any(|a| a == "--tray") {
+                SetEvent(event)?;
+            }
             return Ok(());
         }
         (mutex, event)
@@ -318,7 +328,11 @@ fn main() -> anyhow::Result<()> {
                 state.settings.clone()
             };
             if let Ok(text) = serde_json::to_string_pretty(&s) {
-                let _ = std::fs::write(config_path(), text);
+                // write beside, then swap: a power cut can't leave half a file and lose the corners
+                let new = config_path().with_extension("tmp");
+                if std::fs::write(&new, text).is_ok() {
+                    let _ = std::fs::rename(new, config_path());
+                }
             }
             if let Some(app) = weak.upgrade() {
                 if s.mode != Mode::Calibrate {
@@ -337,7 +351,16 @@ fn main() -> anyhow::Result<()> {
             app.$setter(move |$($arg),*| $body);
         }};
     }
-    on!(on_set_mode, |change, i| change(&|s| s.mode = MODES[i.clamp(0, 4) as usize]));
+    {
+        let (change, weak) = (change.clone(), app.as_weak());
+        app.on_set_mode(move |i| {
+            // picking a mode ends the corner line-up
+            if let Some(app) = weak.upgrade().filter(|app| app.get_page() == 2) {
+                app.invoke_set_page(0);
+            }
+            change(&|s| s.mode = MODES[i.clamp(0, 4) as usize]);
+        });
+    }
     on!(on_set_style, |change, i| change(&|s| s.style = i as usize));
     on!(on_set_palette, |change, i| change(&|s| s.palette = i as usize));
     on!(on_set_colour, |change, c| change(&|s| s.color = c.as_argb_encoded() & 0xff_ffff));
@@ -414,21 +437,27 @@ fn main() -> anyhow::Result<()> {
     }
     {
         let (change, weak) = (change.clone(), app.as_weak());
-        // asks twice, because it forgets the corner line-up
-        let armed = Cell::new(false);
+        // asks twice, because it forgets the corner line-up; leaving the page clears the note
+        const ASK: &str = "This also forgets your corner line-up. Click again to reset.";
         app.on_reset_all(move || {
             let Some(app) = weak.upgrade() else { return };
-            if armed.replace(!armed.get()) {
+            if app.get_note() == ASK {
                 change(&|s| *s = Settings::default());
                 app.set_note("Everything is back to how it was on day one.".into());
             } else {
-                app.set_note("This also forgets your corner line-up. Click again to reset.".into());
+                app.set_note(ASK.into());
             }
         });
     }
-    app.on_set_startup(|on| {
-        autostart(Some(on));
-    });
+    {
+        let weak = app.as_weak();
+        app.on_set_startup(move |on| {
+            let on = autostart(Some(on)); // show what Windows actually has
+            if let Some(app) = weak.upgrade() {
+                app.set_at_startup(on);
+            }
+        });
+    }
 
     // the window hides to the tray; the lights carry on
     {
@@ -461,14 +490,7 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
-    // tray icon: two little screens
-    let mut pixels = vec![0u8; 32 * 32 * 4];
-    for y in 7..25 {
-        for x in 1..31 {
-            let c = if x < 15 { [0x36, 0xc5, 0xff, 255] } else if x > 16 { [0xff, 0x7a, 0x45, 255] } else { [0; 4] };
-            pixels[(y * 32 + x) * 4..][..4].copy_from_slice(&c);
-        }
-    }
+    // tray
     let menu = Menu::new();
     let names = ["Screen", "Screen + music", "Music", "Colour", "Off"];
     menu.append(&MenuItem::with_id("open", "Open Spill", true, None))?;
@@ -480,7 +502,7 @@ fn main() -> anyhow::Result<()> {
     menu.append(&MenuItem::with_id("quit", "Turn off lights and quit", true, None))?;
     let _tray = TrayIconBuilder::new()
         .with_tooltip("Spill")
-        .with_icon(tray_icon::Icon::from_rgba(pixels, 32, 32)?)
+        .with_icon(tray_icon::Icon::from_resource(1, None)?)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()?;

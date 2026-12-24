@@ -9,8 +9,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --release
-      - run: cargo build --release
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
       - run: choco install innosetup --yes --no-progress
       - name: Build the installer
         shell: pwsh
