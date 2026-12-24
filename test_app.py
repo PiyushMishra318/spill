@@ -24,6 +24,8 @@ left[:, 80:160] = (9, 9, 9)
 gapped = clean({"counts": [0, 0, 0, 40], "gaps": [[0, 0]] * 3 + [[20, 20], [0, 0]]}, DEFAULTS)
 assert screen_colors([left, right], gapped)[:40] == [(0, 0, 0)] * 40
 dark, white = correct(np.array([[27, 25, 26], [255, 255, 255]]), 2.2, 0.6).tolist()
-assert max(dark) <= 2  # a dark screen leaves the lights nearly off
+assert dark == [0, 0, 0]  # a dark screen turns the lights off, no stray channel
 assert white[0] == 255 > white[1] > white[2]
+grey = correct(np.array([[v, v, v] for v in range(256)]), 1.8, 0.6)
+assert all(r == g == b == 0 or r > g > b > 0 for r, g, b in grey.tolist())  # never a lone channel
 print("ok")
