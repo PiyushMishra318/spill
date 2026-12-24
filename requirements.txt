@@ -1,4 +1,5 @@
 pyserial
 mss
 numpy
+soundcard
 PySide6-Essentials

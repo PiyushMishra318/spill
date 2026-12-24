@@ -1,4 +1,4 @@
-"""The engine: capture both screens, send one colour per LED. No UI in here."""
+"""The engine: watch both screens, listen to the PC, send one colour per LED. No UI here."""
 import json
 import threading
 import time
@@ -7,7 +7,9 @@ from pathlib import Path
 import mss
 import numpy as np
 
+import audio
 import capture
+import effects
 import lights
 
 CONFIG = Path.home() / ".dual-ambient.json"  # survives rebuilding the app
@@ -16,22 +18,29 @@ CONFIG = Path.home() / ".dual-ambient.json"  # survives rebuilding the app
 # reverse: capture zones run left->right / top->bottom, the strip runs the other way.
 SEGMENTS = [(1, "bottom", False), (1, "right", True), (1, "top", True),
             (0, "top", True), (0, "left", False)]
+# where each segment sits on an 800x260 drawing of the desk: (x1, y1, x2, y2) in wiring order
+LINES = [(408, 244, 768, 244), (784, 228, 784, 32), (768, 16, 408, 16),
+         (392, 16, 32, 16), (16, 32, 16, 228)]
+MODES = ("sync", "both", "music", "solid", "off", "calibrate")
 CALIBRATION = [(160, 0, 0), (0, 160, 0), (0, 0, 160), (150, 110, 0), (130, 0, 150)]
 
-DEFAULTS = {"mode": "sync", "color": "#ff8a3d", "brightness": 0.7, "smoothing": 0.5,
-            "saturation": 1.2, "depth": 0.08,
-            "gamma": 1.8, "warmth": 0.6, "counts": [20, 21, 29, 30],
+DEFAULTS = {"mode": "sync", "color": "#ff8a3d", "brightness": 0.85, "smoothing": 0.35,
+            "saturation": 1.3, "depth": 0.1,
+            "gamma": 1.8, "warmth": 0.6,
+            "style": "auto", "palette": "neon", "reaction": 0.7, "delay": 0.0, "counts": [20, 21, 29, 30],
             # per segment: a cable after N LEDs that is as wide as W LEDs
             "gaps": [[0, 0], [0, 0], [18, 9], [9, 8], [0, 0]]}
 RANGES = {"brightness": (0, 1), "smoothing": (0, 1), "saturation": (0, 2), "depth": (0.02, 0.3),
-          "gamma": (1, 3), "warmth": (0, 1)}
+          "gamma": (1, 3), "warmth": (0, 1),
+          "reaction": (0, 1), "delay": (0, 0.5)}
+CHOICES = {"mode": MODES, "style": effects.STYLES, "palette": effects.PALETTES}
 
 
 def clean(patch, current):
     """Merge an untrusted settings patch into current, dropping anything invalid."""
     out = dict(current)
     for key, value in patch.items():
-        if key == "mode" and value in ("sync", "solid", "off", "calibrate"):
+        if key in CHOICES and isinstance(value, str) and value in CHOICES[key]:
             out[key] = value
         elif key == "color" and isinstance(value, str) and len(value) == 7 and value[0] == "#":
             if all(c in "0123456789abcdefABCDEF" for c in value[1:]):
@@ -54,6 +63,17 @@ def clean(patch, current):
 def segment_counts(settings):
     """The last segment takes whatever is left, so the total is always LEDS."""
     return settings["counts"] + [lights.LEDS - sum(settings["counts"])]
+
+
+def led_positions(settings):
+    """(x, y) of every LED on the desk drawing, leaving room where cables are."""
+    out = []
+    for (x1, y1, x2, y2), n, (after, width) in zip(
+            LINES, segment_counts(settings), settings["gaps"]):
+        for i in range(n):
+            t = (i + 0.5 + (width if i >= after else 0)) / (n + width)
+            out.append((x1 + (x2 - x1) * t, y1 + (y2 - y1) * t))
+    return np.array(out)
 
 
 def screen_colors(images, settings):
@@ -94,33 +114,56 @@ class Engine(threading.Thread):
             try:
                 self.settings = clean(json.loads(CONFIG.read_text()), DEFAULTS)
             except (ValueError, AttributeError):
-                print("config.json is unreadable, using defaults")
+                print("settings file is unreadable, using defaults")
         if self.settings["mode"] == "calibrate":
             self.settings["mode"] = "sync"
         self.colors = [(0, 0, 0)] * lights.LEDS
+        self.frames, self.watching = None, False  # screen pictures for the window preview
+        self.sound = audio.QUIET
+        self.ears, self.player = audio.Listener(), effects.Player()
         self.status, self.fps, self.stop = "Starting", 0.0, threading.Event()
 
     def update(self, patch):
         self.settings = clean(patch, self.settings)
         CONFIG.write_text(json.dumps(self.settings, indent=1))
 
-    def target(self, sct, monitors, s):
-        if s["mode"] == "off":
-            return np.zeros((lights.LEDS, 3))
-        if s["mode"] == "calibrate":
+    def palette(self, s, images):
+        colours = effects.PALETTES[s["palette"]][1]
+        if colours:
+            return np.array([effects.rgb(c) for c in colours], float)
+        if images is None:
+            return np.array([effects.rgb(s["color"])] * 2, float)
+        picked = np.array([capture.edge_colors(images[m], "bottom", 2, 1.0) for m in (0, 1)], float)
+        picked = picked.reshape(-1, 3)
+        picked = grade(picked, 2.0, 1.0)  # screen averages are muddy, so push them apart
+        return picked * (255 / np.maximum(picked.max(axis=1, keepdims=True), 60))
+
+    def target(self, images, s, sound):
+        """Returns (colours to ease towards, gain applied after easing)."""
+        mode = s["mode"]
+        if mode == "off":
+            return np.zeros((lights.LEDS, 3)), 1.0
+        if mode == "calibrate":
             counts = segment_counts(s)
             out = np.array([c for c, n in zip(CALIBRATION, counts) for _ in range(n)], float)
             starts = np.cumsum(counts)[:-1]  # one white LED where each new side begins
             out[starts[starts < lights.LEDS]] = 255
-            return out
-        if s["mode"] == "solid":
-            rgb = [int(s["color"][i:i + 2], 16) for i in (1, 3, 5)]
-            return np.full((lights.LEDS, 3), rgb, float) * s["brightness"]
-        images = [capture.grab(sct, m) for m in monitors]
-        rgb = np.array(screen_colors(images, s), float)
-        return grade(rgb, s["saturation"], s["brightness"])
+            return out, 1.0
+        if mode == "solid":
+            return np.full((lights.LEDS, 3), effects.rgb(s["color"]), float) * s["brightness"], 1.0
+        if mode == "music":
+            desk = led_positions(s) / (800, 260)
+            out = self.player.render(s["style"], self.palette(s, images), time.monotonic(),
+                                     sound, desk)
+            return out * s["brightness"], 1.0
+        rgb = grade(np.array(screen_colors(images, s), float), s["saturation"], s["brightness"])
+        if mode == "both":  # screen colours, music brightness
+            swing = 0.25 + 0.75 * sound["level"] + 0.6 * sound["beat"]
+            return rgb, 1 - s["reaction"] + s["reaction"] * swing
+        return rgb, 1.0
 
     def run(self):
+        self.ears.start()
         while not self.stop.is_set():
             try:
                 with lights.open_port() as port, mss.MSS() as sct:
@@ -130,26 +173,38 @@ class Engine(threading.Thread):
                 self.status = ("Ambit is using the lights. Quit it from the system tray."
                                if busy else f"Can't reach the lights: {e}")
                 self.stop.wait(2)
+        self.ears.stop.set()
 
     def loop(self, port, sct):
         monitors = sorted(sct.monitors[1:], key=lambda m: m["left"])
         if len(monitors) < 2:
             monitors = monitors * 2
+        monitors = [monitors[0], monitors[-1]]
         current = np.zeros((lights.LEDS, 3))
+        tick = 0
         while not self.stop.is_set():
             start = time.perf_counter()
             s = self.settings
-            goal = self.target(sct, [monitors[0], monitors[-1]], s)
-            ease = 1.0 if s["mode"] == "calibrate" else 1 - 0.92 * s["smoothing"]
-            current += (goal - current) * ease
-            self.colors = current.round().astype(int).tolist()
+            listening = s["mode"] in ("music", "both")
+            self.ears.want(listening)
+            self.sound = self.ears.heard(s["delay"]) if listening else audio.QUIET
+            needs_screen = s["mode"] in ("sync", "both") or (
+                s["mode"] == "music" and s["palette"] == "screen")
+            if needs_screen or (self.watching and tick % 6 == 0):
+                self.frames = [capture.grab(sct, m) for m in monitors]
+            tick += 1
+            goal, gain = self.target(self.frames, s, self.sound)
+            direct = s["mode"] in ("calibrate", "music")  # smoothing would blur the beat
+            current += (goal - current) * (1.0 if direct else 1 - 0.92 * s["smoothing"])
+            shown = np.clip(current * gain, 0, 255)
+            self.colors = shown.round().astype(int).tolist()
             # calibration colours go out untouched; the preview always shows screen values
             out = (self.colors if s["mode"] == "calibrate"
-                   else correct(current, s["gamma"], s["warmth"]).tolist())
+                   else correct(shown, s["gamma"], s["warmth"]).tolist())
             port.write(lights.colors(out))
             port.reset_input_buffer()  # discard the controller's acks
             self.status = "Connected"
-            time.sleep(max(0.0, 1 / 30 - (time.perf_counter() - start)))
+            time.sleep(max(0.0, 1 / 40 - (time.perf_counter() - start)))
             self.fps = 1 / (time.perf_counter() - start)
         port.write(lights.colors([(0, 0, 0)] * lights.LEDS))
         port.flush()
