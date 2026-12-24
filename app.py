@@ -1,214 +1,353 @@
-"""dual-ambient: screen-synced lights across two monitors.
+"""dual-ambient: native Windows app for screen-synced lights across two monitors.
 
-  python app.py [--open]     then use http://127.0.0.1:8737
+  python app.py [--tray] [--autostart on|off] [--shot FILE]
 """
-import json
 import sys
-import threading
-import time
-import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import winreg
 from pathlib import Path
 
-import mss
-import numpy as np
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QRadialGradient
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QFrame,
+                               QGridLayout, QHBoxLayout, QLabel, QMenu, QPushButton, QSlider,
+                               QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget)
 
-import capture
+import engine as core
 import lights
 
-ROOT = Path(__file__).parent
-CONFIG = ROOT / "config.json"
-WEB_PORT = 8737
-URL = f"http://127.0.0.1:{WEB_PORT}"
+NAME = "dual-ambient"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+MODES = [("sync", "Sync with screens"), ("solid", "One colour"), ("off", "Off")]
+SLIDERS = [("brightness", "Brightness", ("sync", "solid")), ("smoothing", "Smoothing", ("sync",)),
+           ("saturation", "Colour strength", ("sync",)), ("depth", "Screen edge depth", ("sync",))]
+SIDES = ["Right monitor, bottom", "Right monitor, right side", "Right monitor, top",
+         "Left monitor, top", "Left monitor, left side"]
 
-# The strip in wiring order: (monitor, edge, reverse). Monitor 0 is the left one.
-# reverse: capture zones run left->right / top->bottom, the strip runs the other way.
-SEGMENTS = [(1, "bottom", False), (1, "right", True), (1, "top", True),
-            (0, "top", True), (0, "left", False)]
-CALIBRATION = [(160, 0, 0), (0, 160, 0), (0, 0, 160), (150, 110, 0), (130, 0, 150)]
-
-DEFAULTS = {"mode": "sync", "color": "#ff8a3d", "brightness": 0.7, "smoothing": 0.5,
-            "saturation": 1.2, "depth": 0.08, "counts": [21, 24, 23, 30],
-            # per segment: a cable after N LEDs that is as wide as W LEDs
-            "gaps": [[0, 0], [0, 0], [14, 8], [11, 8], [0, 0]]}
-RANGES = {"brightness": (0, 1), "smoothing": (0, 1), "saturation": (0, 2), "depth": (0.02, 0.3)}
-
-
-def clean(patch, current):
-    """Merge an untrusted settings patch into current, dropping anything invalid."""
-    out = dict(current)
-    for key, value in patch.items():
-        if key == "mode" and value in ("sync", "solid", "off", "calibrate"):
-            out[key] = value
-        elif key == "color" and isinstance(value, str) and len(value) == 7 and value[0] == "#":
-            if all(c in "0123456789abcdefABCDEF" for c in value[1:]):
-                out[key] = value
-        elif key in RANGES and isinstance(value, (int, float)):
-            low, high = RANGES[key]
-            out[key] = float(min(high, max(low, value)))
-        elif (key == "counts" and isinstance(value, list) and len(value) == 4
-              and all(isinstance(n, int) and n >= 0 for n in value)
-              and sum(value) <= lights.LEDS):
-            out[key] = value
-        elif (key == "gaps" and isinstance(value, list) and len(value) == 5
-              and all(isinstance(g, list) and len(g) == 2
-                      and all(isinstance(n, int) and 0 <= n <= lights.LEDS for n in g)
-                      for g in value)):
-            out[key] = value
-    return out
+STYLE = """
+QWidget { background:#15171b; color:#eceae6; font:10pt "Segoe UI Variable Text","Segoe UI"; }
+QLabel#title { font:600 17pt "Segoe UI Variable Display","Segoe UI"; }
+QLabel#muted, QLabel#value { color:#a3a9b3; }
+QLabel#warn { color:#ffc46b; }
+QPushButton { background:#23262d; border:1px solid #3a3f49; border-radius:6px; padding:7px 16px; }
+QPushButton:hover { background:#2d313a; }
+QPushButton:pressed { background:#1c1f25; }
+QPushButton:focus { border-color:#eceae6; }
+QPushButton#mode { border-radius:0; margin:0; min-width:150px; font-weight:600; }
+QPushButton#mode[edge="first"] { border-top-left-radius:6px; border-bottom-left-radius:6px; }
+QPushButton#mode[edge="last"] { border-top-right-radius:6px; border-bottom-right-radius:6px; }
+QPushButton#mode:checked { background:#eceae6; color:#15171b; }
+QSlider::groove:horizontal { height:4px; background:#3a3f49; border-radius:2px; }
+QSlider::sub-page:horizontal { background:#eceae6; border-radius:2px; }
+QSlider::handle:horizontal { background:#eceae6; width:14px; margin:-5px 0; border-radius:7px; }
+QSlider::handle:horizontal:focus { border:3px solid #6ea8ff; }
+QSpinBox { background:#23262d; border:1px solid #3a3f49; border-radius:4px; padding:3px 6px; }
+QSpinBox:focus { border-color:#eceae6; }
+QSpinBox:disabled { color:#6d737d; }
+QFrame#rule { background:#2b2f37; max-height:1px; }
+"""
 
 
-def segment_counts(settings):
-    """The last segment takes whatever is left, so the total is always LEDS."""
-    return settings["counts"] + [lights.LEDS - sum(settings["counts"])]
+def command():
+    exe = Path(sys.executable)
+    if getattr(sys, "frozen", False):
+        return f'"{exe}" --tray'
+    return f'"{exe.with_name("pythonw.exe")}" "{Path(__file__).resolve()}" --tray'
 
 
-def screen_colors(images, settings):
-    """images: [left HxWx3, right HxWx3] -> one RGB per LED in wiring order."""
-    out = []
-    for (mon, edge, reverse), n, (after, width) in zip(
-            SEGMENTS, segment_counts(settings), settings["gaps"]):
-        if n:
-            zones = capture.edge_colors(images[mon], edge, n + width, settings["depth"])
-            if reverse:
-                zones = zones[::-1]
-            after = min(after, n)
-            out += zones[:after] + zones[after + width:]  # nothing lights the cable
-    return out
-
-
-def grade(rgb, saturation, brightness):
-    """rgb: Nx3 floats 0..255."""
-    grey = rgb.mean(axis=1, keepdims=True)
-    return np.clip(grey + (rgb - grey) * saturation, 0, 255) * brightness
-
-
-class Engine(threading.Thread):
-    def __init__(self):
-        super().__init__(daemon=True)
-        self.settings = dict(DEFAULTS)
-        if CONFIG.exists():
+def autostart(enable=None):
+    """Read, or set then read, whether the app starts when you sign in."""
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
+                        winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+        if enable:
+            winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, command())
+        elif enable is not None:
             try:
-                self.settings = clean(json.loads(CONFIG.read_text()), DEFAULTS)
-            except (ValueError, AttributeError):
-                print("config.json is unreadable, using defaults")
-        if self.settings["mode"] == "calibrate":
-            self.settings["mode"] = "sync"
-        self.colors = [(0, 0, 0)] * lights.LEDS
-        self.status, self.fps, self.stop = "Starting", 0.0, threading.Event()
-
-    def update(self, patch):
-        self.settings = clean(patch, self.settings)
-        CONFIG.write_text(json.dumps(self.settings, indent=1))
-
-    def target(self, sct, monitors, s):
-        if s["mode"] == "off":
-            return np.zeros((lights.LEDS, 3))
-        if s["mode"] == "calibrate":
-            return np.array([c for c, n in zip(CALIBRATION, segment_counts(s))
-                             for _ in range(n)], float)
-        if s["mode"] == "solid":
-            rgb = [int(s["color"][i:i + 2], 16) for i in (1, 3, 5)]
-            return np.full((lights.LEDS, 3), rgb, float) * s["brightness"]
-        images = [capture.grab(sct, m) for m in monitors]
-        rgb = np.array(screen_colors(images, s), float)
-        return grade(rgb, s["saturation"], s["brightness"])
-
-    def run(self):
-        while not self.stop.is_set():
-            try:
-                with lights.open_port() as port, mss.MSS() as sct:
-                    self.loop(port, sct)
-            except Exception as e:  # unplugged, port held by Ambit, screen locked
-                busy = "PermissionError" in str(e)
-                self.status = ("Ambit is using the lights. Quit it from the system tray."
-                               if busy else f"Can't reach the lights: {e}")
-                self.stop.wait(2)
-
-    def loop(self, port, sct):
-        monitors = sorted(sct.monitors[1:], key=lambda m: m["left"])
-        if len(monitors) < 2:
-            monitors = monitors * 2
-        current = np.zeros((lights.LEDS, 3))
-        while not self.stop.is_set():
-            start = time.perf_counter()
-            s = self.settings
-            goal = self.target(sct, [monitors[0], monitors[-1]], s)
-            ease = 1.0 if s["mode"] == "calibrate" else 1 - 0.92 * s["smoothing"]
-            current += (goal - current) * ease
-            self.colors = current.round().astype(int).tolist()
-            port.write(lights.colors(self.colors))
-            port.reset_input_buffer()  # discard the controller's acks
-            self.status = "Connected"
-            time.sleep(max(0.0, 1 / 30 - (time.perf_counter() - start)))
-            self.fps = 1 / (time.perf_counter() - start)
-        port.write(lights.colors([(0, 0, 0)] * lights.LEDS))
-        port.flush()
-
-
-engine = Engine()
-
-
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
-    def reply(self, body, kind="application/json", code=200):
-        self.send_response(code)
-        self.send_header("Content-Type", kind)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def local(self):
-        # blocks DNS rebinding: a web page can't reach us under its own host name
-        return self.headers.get("Host") == f"127.0.0.1:{WEB_PORT}"
-
-    def do_GET(self):
-        if not self.local():
-            return self.reply(b"", code=403)
-        if self.path == "/":
-            return self.reply((ROOT / "ui.html").read_bytes(), "text/html; charset=utf-8")
-        if self.path == "/state":
-            return self.reply(json.dumps({
-                "settings": engine.settings, "counts": segment_counts(engine.settings),
-                "colors": engine.colors, "status": engine.status,
-                "fps": round(engine.fps)}).encode())
-        self.reply(b"", code=404)
-
-    def do_POST(self):
-        # requiring JSON forces a CORS preflight, which we never answer
-        if not self.local() or self.headers.get("Content-Type") != "application/json":
-            return self.reply(b"", code=403)
-        if self.path == "/quit":
-            self.reply(b"{}")
-            return threading.Thread(target=self.server.shutdown).start()
-        length = int(self.headers.get("Content-Length", 0))
+                winreg.DeleteValue(key, NAME)
+            except FileNotFoundError:
+                pass
         try:
-            patch = json.loads(self.rfile.read(min(length, 4096)))
-            engine.update(dict(patch))
-        except (ValueError, TypeError):
-            return self.reply(b"{}", code=400)
-        self.reply(b"{}")
+            winreg.QueryValueEx(key, NAME)
+            return True
+        except FileNotFoundError:
+            return False
 
 
-class Server(ThreadingHTTPServer):
-    allow_reuse_address = False  # so a second copy fails instead of sharing the port
+def app_icon():
+    pix = QPixmap(64, 64)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    for x, color in ((3, "#36c5ff"), (34, "#ff7a45")):
+        p.setBrush(QColor(color))
+        p.drawRoundedRect(QRectF(x, 14, 27, 34), 5, 5)
+    p.end()
+    return QIcon(pix)
+
+
+class Desk(QWidget):
+    """The two monitors, with every LED where it sits on the strip."""
+    # wiring segment -> line on an 800x260 drawing
+    LINES = [(408, 244, 768, 244), (784, 228, 784, 32), (768, 16, 408, 16),
+             (392, 16, 32, 16), (16, 32, 16, 228)]
+
+    def __init__(self, engine):
+        super().__init__()
+        self.engine = engine
+        self.setMinimumSize(720, 234)
+        self.setAccessibleName("Preview of your two monitors and the colour of every light")
+
+    def dots(self):
+        s = self.engine.settings
+        for (x1, y1, x2, y2), n, (after, width) in zip(self.LINES, core.segment_counts(s), s["gaps"]):
+            for i in range(n):
+                t = (i + 0.5 + (width if i >= after else 0)) / (n + width)
+                yield QPointF(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        scale = min(self.width() / 800, self.height() / 260)
+        p.translate((self.width() - 800 * scale) / 2, (self.height() - 260 * scale) / 2)
+        p.scale(scale, scale)
+        p.setPen(Qt.NoPen)
+        dots = list(zip(self.dots(), self.engine.colors))
+        for centre, rgb in dots:  # the glow on the wall, under the screens
+            glow = QRadialGradient(centre, 20)
+            glow.setColorAt(0, QColor(*rgb, 110))
+            glow.setColorAt(1, QColor(*rgb, 0))
+            p.setBrush(glow)
+            p.drawEllipse(centre, 20, 20)
+        for x, label in ((30, "Left monitor"), (404, "Right monitor")):
+            screen = QRectF(x, 30, 366, 200)
+            p.setBrush(QColor("#22252c"))
+            p.drawRoundedRect(screen, 5, 5)
+            p.setPen(QColor("#a3a9b3"))
+            p.drawText(screen, Qt.AlignCenter, label)
+            p.setPen(Qt.NoPen)
+        p.setPen(QColor("#5a616e"))  # keeps a dark or unlit LED visible
+        for centre, rgb in dots:
+            p.setBrush(QColor(*rgb) if any(rgb) else QColor("#3a3f49"))
+            p.drawEllipse(centre, 4, 4)
+
+
+class Window(QWidget):
+    def __init__(self, engine):
+        super().__init__()
+        self.engine = engine
+        self.setWindowTitle(NAME)
+        self.setWindowIcon(app_icon())
+        s = engine.settings
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 20, 24, 20)
+        root.setSpacing(16)
+
+        head = QHBoxLayout()
+        title = QLabel(NAME)
+        title.setObjectName("title")
+        self.status = QLabel()
+        head.addWidget(title)
+        head.addStretch()
+        head.addWidget(self.status)
+        root.addLayout(head)
+
+        self.desk = Desk(engine)
+        root.addWidget(self.desk, 1)
+
+        modes = QHBoxLayout()
+        modes.setSpacing(0)
+        self.modes = QButtonGroup(self)
+        for i, (key, text) in enumerate(MODES):
+            b = QPushButton(text)
+            b.setObjectName("mode")
+            b.setProperty("edge", "first" if i == 0 else "last" if i == len(MODES) - 1 else "")
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, k=key: self.set_mode(k))
+            self.modes.addButton(b, i)
+            modes.addWidget(b)
+        modes.addStretch()
+        self.colour = QPushButton("Choose colour")
+        self.colour.clicked.connect(self.pick_colour)
+        modes.addWidget(self.colour)
+        root.addLayout(modes)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(10)
+        self.rows = []
+        for row, (key, text, when) in enumerate(SLIDERS):
+            low, high = core.RANGES[key]
+            label, value, slider = QLabel(text), QLabel(), QSlider(Qt.Horizontal)
+            value.setObjectName("value")
+            value.setMinimumWidth(44)
+            value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            slider.setRange(round(low * 100), round(high * 100))
+            slider.setValue(round(s[key] * 100))
+            slider.setAccessibleName(text)
+            value.setText(f"{slider.value()}%")
+            slider.valueChanged.connect(
+                lambda v, k=key, out=value: (out.setText(f"{v}%"), self.engine.update({k: v / 100})))
+            for col, w in enumerate((label, slider, value)):
+                grid.addWidget(w, row, col)
+            self.rows.append((when, (label, slider, value)))
+        root.addLayout(grid)
+
+        rule = QFrame()
+        rule.setObjectName("rule")
+        root.addWidget(rule)
+        foot = QHBoxLayout()
+        boot = QCheckBox("Start when I sign in")
+        boot.setChecked(autostart())
+        boot.toggled.connect(autostart)
+        self.align = QPushButton("Line up corners")
+        self.align.setCheckable(True)
+        self.align.toggled.connect(self.set_aligning)
+        foot.addWidget(boot)
+        foot.addStretch()
+        foot.addWidget(self.align)
+        root.addLayout(foot)
+        root.addWidget(self.corner_panel())
+
+        self.mode = s["mode"]
+        self.show_mode()
+        timer = QTimer(self)
+        timer.timeout.connect(self.tick)
+        timer.start(66)
+
+    def corner_panel(self):
+        self.panel = QWidget()
+        grid = QGridLayout(self.panel)
+        grid.setContentsMargins(0, 0, 0, 0)
+        hint = QLabel("Each side has its own colour. Change the numbers until every white "
+                      "light sits just past a corner, or where the monitors meet.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        grid.addWidget(hint, 0, 0, 1, 5)
+        for col, text in enumerate(("Side", "LEDs", "Cable after", "Cable width"), 1):
+            grid.addWidget(QLabel(text), 1, col)
+        self.counts, self.gaps = [], []
+        for i, side in enumerate(SIDES):
+            swatch = QLabel()
+            swatch.setFixedSize(12, 12)
+            swatch.setStyleSheet(f"background:{QColor(*core.CALIBRATION[i]).name()};border-radius:3px")
+            grid.addWidget(swatch, i + 2, 0)
+            grid.addWidget(QLabel(side), i + 2, 1)
+            boxes = []
+            for col, (value, what) in enumerate(zip(
+                    [core.segment_counts(self.engine.settings)[i], *self.engine.settings["gaps"][i]],
+                    ("LEDs", "cable after", "cable width"))):
+                box = QSpinBox()
+                box.setRange(0, lights.LEDS)
+                box.setValue(value)
+                box.setAccessibleName(f"{side}, {what}")
+                grid.addWidget(box, i + 2, col + 2)
+                boxes.append(box)
+            self.counts.append(boxes[0])
+            self.gaps.append(boxes[1:])
+        self.counts[-1].setEnabled(False)  # whatever is left of the strip
+        for box in self.counts[:-1] + [b for pair in self.gaps for b in pair]:
+            box.valueChanged.connect(self.save_corners)
+        self.panel.hide()
+        return self.panel
+
+    def save_corners(self):
+        self.engine.update({"counts": [b.value() for b in self.counts[:-1]],
+                            "gaps": [[a.value(), w.value()] for a, w in self.gaps]})
+        self.counts[-1].setValue(core.segment_counts(self.engine.settings)[-1])
+
+    def set_aligning(self, on):
+        self.panel.setVisible(on)
+        self.align.setText("Done lining up" if on else "Line up corners")
+        self.engine.update({"mode": "calibrate" if on else self.mode})
+        self.adjustSize()
+
+    def set_mode(self, mode):
+        self.mode = mode
+        self.align.setChecked(False)
+        self.engine.update({"mode": mode})
+        self.show_mode()
+
+    def show_mode(self):
+        keys = [k for k, _ in MODES]
+        self.modes.button(keys.index(self.mode) if self.mode in keys else 0).setChecked(True)
+        self.colour.setVisible(self.mode == "solid")
+        for when, widgets in self.rows:
+            for w in widgets:
+                w.setEnabled(self.mode in when)
+
+    def pick_colour(self):
+        colour = QColorDialog.getColor(QColor(self.engine.settings["color"]), self, "Light colour")
+        if colour.isValid():
+            self.engine.update({"color": colour.name()})
+
+    def tick(self):
+        if not self.isVisible():
+            return
+        ok = self.engine.status == "Connected"
+        self.status.setText("Lights connected" if ok else self.engine.status)
+        name = "muted" if ok else "warn"
+        if self.status.objectName() != name:
+            self.status.setObjectName(name)
+            self.status.style().polish(self.status)
+        self.desk.update()
+
+    def open(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def closeEvent(self, event):  # closing keeps the lights running in the tray
+        self.align.setChecked(False)
+        event.ignore()
+        self.hide()
+
+
+def main():
+    args = sys.argv[1:]
+    if "--autostart" in args:
+        print("start when signed in:", autostart(args[args.index("--autostart") + 1] == "on"))
+        return
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLE)
+    app.setQuitOnLastWindowClosed(False)
+
+    other = QLocalSocket()
+    other.connectToServer(NAME)
+    if other.waitForConnected(200):
+        return  # already running; connecting is enough to bring its window up
+
+    engine = core.Engine()
+    window = Window(engine)
+    server = QLocalServer()
+    server.listen(NAME)
+    server.newConnection.connect(window.open)
+
+    tray = QSystemTrayIcon(app_icon())
+    tray.setToolTip(NAME)
+    menu = QMenu()
+    menu.addAction("Open", window.open)
+    menu.addSeparator()
+    for key, text in MODES:
+        menu.addAction(text, lambda k=key: window.set_mode(k))
+    menu.addSeparator()
+    menu.addAction("Turn off lights and quit", app.quit)
+    tray.setContextMenu(menu)
+    tray.activated.connect(
+        lambda why: window.open() if why == QSystemTrayIcon.Trigger else None)
+    tray.show()
+
+    engine.start()
+    if "--tray" not in args:
+        window.open()
+    if "--shot" in args:  # save a picture of the window, for checking the design
+        target = args[args.index("--shot") + 1]
+        QTimer.singleShot(1500, lambda: (window.grab().save(target), app.quit()))
+    app.exec()
+    engine.stop.set()
+    engine.join(timeout=3)
 
 
 if __name__ == "__main__":
-    try:
-        server = Server(("127.0.0.1", WEB_PORT), Handler)
-    except OSError:
-        webbrowser.open(URL)
-        sys.exit("dual-ambient is already running")
-    engine.start()
-    if "--open" in sys.argv:
-        webbrowser.open(URL)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    engine.stop.set()
-    engine.join(timeout=3)
+    main()

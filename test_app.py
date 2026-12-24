@@ -1,7 +1,7 @@
 """python test_app.py"""
 import numpy as np
 
-from app import DEFAULTS, clean, screen_colors, segment_counts
+from engine import DEFAULTS, clean, screen_colors, segment_counts
 
 left = np.zeros((100, 200, 3), np.uint8)
 right = np.zeros_like(left)

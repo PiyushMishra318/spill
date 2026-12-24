@@ -1,3 +1,4 @@
 pyserial
 mss
 numpy
+PySide6-Essentials
