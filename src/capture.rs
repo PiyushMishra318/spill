@@ -2,6 +2,7 @@
 //! (a mip level) before the CPU reads it, and an unchanged screen costs nothing.
 use crate::logic::Frame;
 use anyhow::{bail, Result};
+use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
@@ -84,20 +85,29 @@ impl Screens {
 
 impl Screen {
     fn update(&mut self) -> Result<()> {
-        unsafe {
-            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-            let mut resource = None;
-            match self.duplication.AcquireNextFrame(0, &mut info, &mut resource) {
-                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(()),
-                other => other?,
+        // a fresh capture has no picture for a moment, so wait for one; after that never wait
+        let fresh = self.textures.is_none();
+        let deadline = Instant::now() + Duration::from_millis(if fresh { 250 } else { 0 });
+        loop {
+            unsafe {
+                let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+                let mut resource = None;
+                let wait = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
+                match self.duplication.AcquireNextFrame(wait, &mut info, &mut resource) {
+                    Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(()),
+                    other => other?,
+                }
+                // LastPresentTime 0 means only the mouse moved and there is no picture: reading it gives black
+                let picture = resource.filter(|_| info.LastPresentTime != 0);
+                let result = picture.map(|r| self.shrink(&r.cast()?));
+                self.duplication.ReleaseFrame()?;
+                if let Some(result) = result {
+                    return result;
+                }
             }
-            let result = match resource {
-                // LastPresentTime 0 means only the mouse moved
-                Some(r) if info.LastPresentTime != 0 || self.textures.is_none() => self.shrink(&r.cast()?),
-                _ => Ok(()),
-            };
-            self.duplication.ReleaseFrame()?;
-            result
+            if Instant::now() >= deadline {
+                return Ok(());
+            }
         }
     }
 
@@ -154,4 +164,25 @@ impl Screen {
         self.frame = Frame { w, h, rgb };
         Ok(())
     }
+}
+
+/// Needs real monitors, so run by hand: cargo test --release -- --ignored
+/// Keep the mouse moving: that is what used to make a new capture come back black.
+#[cfg(test)]
+#[test]
+#[ignore]
+fn a_fresh_capture_has_a_picture() {
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
+    let mut missing = 0;
+    for i in 0..30 {
+        unsafe {
+            let mut at = Default::default();
+            GetCursorPos(&mut at).unwrap();
+            SetCursorPos(at.x + if i % 2 == 0 { 1 } else { -1 }, at.y).unwrap();
+        }
+        let frames = Screens::open().unwrap().grab().unwrap();
+        missing += frames.iter().filter(|f| f.rgb.iter().all(|&v| v == 0)).count();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(missing, 0, "black pictures out of 60 (a truly black wallpaper also counts)");
 }

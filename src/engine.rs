@@ -258,18 +258,21 @@ fn drive(shared: &Shared) -> Result<()> {
         let watching = shared.watching.load(Relaxed);
         let needs_screen = matches!(s.mode, Mode::Sync | Mode::Both)
             || (s.mode == Mode::Music && PALETTES[s.palette].1.is_empty());
-        if needs_screen || (watching && tick % 6 == 0) {
-            if screens.is_none() && begin >= retry {
-                screens = Screens::open().ok();
-                retry = begin + Duration::from_secs(1);
-            }
-            match screens.as_mut().map(Screens::grab) {
-                Some(Ok(f)) => (frames, failing) = (f, None),
-                _ => {
-                    screens = None; // locked, unplugged or resolution change: reopen shortly
-                    // don't leave the last desktop glowing behind the lock screen
-                    if failing.get_or_insert(begin).elapsed() > Duration::from_secs(2) {
-                        frames = black();
+        if needs_screen || watching {
+            // the preview alone only needs a few pictures a second, but the capture stays open between them
+            if needs_screen || tick % 6 == 0 {
+                if screens.is_none() && begin >= retry {
+                    screens = Screens::open().ok();
+                    retry = begin + Duration::from_secs(1);
+                }
+                match screens.as_mut().map(Screens::grab) {
+                    Some(Ok(f)) => (frames, failing) = (f, None),
+                    _ => {
+                        screens = None; // locked, unplugged or resolution change: reopen shortly
+                        // don't leave the last desktop glowing behind the lock screen
+                        if failing.get_or_insert(begin).elapsed() > Duration::from_secs(2) {
+                            frames = black();
+                        }
                     }
                 }
             }

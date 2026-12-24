@@ -4471,7 +4471,7 @@ dependencies = [
 
 [[package]]
 name = "spill"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "rustfft",
