@@ -20,13 +20,14 @@ struct Screen {
     frame: Frame,
 }
 
-pub struct Screens(Vec<Screen>);
+/// The screens, and the list they came from, which goes stale when a monitor comes or goes.
+pub struct Screens(Vec<Screen>, IDXGIFactory1);
 
 impl Screens {
     pub fn open() -> Result<Screens> {
         let mut screens = Vec::new();
+        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
         unsafe {
-            let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
             for a in 0.. {
                 let Ok(adapter) = factory.EnumAdapters1(a) else { break };
                 let mut shared: Option<(ID3D11Device, ID3D11DeviceContext)> = None;
@@ -65,11 +66,15 @@ impl Screens {
             bail!("no screens to capture");
         }
         screens.sort_by_key(|s| s.left);
-        Ok(Screens(screens))
+        Ok(Screens(screens, factory))
     }
 
     /// Refresh whatever changed and return [leftmost, rightmost].
     pub fn grab(&mut self) -> Result<[Frame; 2]> {
+        // Windows doesn't always drop the capture when a monitor returns, so ask
+        if !unsafe { self.1.IsCurrent() }.as_bool() {
+            bail!("the monitors changed");
+        }
         for screen in &mut self.0 {
             screen.update()?;
         }

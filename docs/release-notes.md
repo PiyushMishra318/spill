@@ -1,3 +1,5 @@
+**New in 1.0.2:** Spill notices when a monitor is unplugged or comes back, without a restart.
+
 **New in 1.0.1:** Spill has its own icon on the taskbar, Start menu and Explorer. The lights go out when your screens turn off or the PC sleeps. Fixes for settings saving, the reset button, autostart and the corner line-up.
 
 ## Download **Spill-Setup.exe** below
