@@ -64,6 +64,9 @@ The settings are already chosen for you. If you want to fiddle, click **Advanced
 
 ## If something is wrong
 
+Open Spill and click **Help**. It checks the lights, screens and sound and says what to do.
+**Flash the lights** tests the strip, and **Copy report** gives you something to send to whoever is helping.
+
 | Problem | What to try |
 |---|---|
 | "Another app is using the lights" | Quit Ambit from the icons near the clock |

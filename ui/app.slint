@@ -1,5 +1,6 @@
 import { Slider, SpinBox, CheckBox } from "std-widgets.slint";
 
+export struct Check { name: string, fine: bool, found: string }
 export struct Led { x: length, y: length, color: color }
 export struct Tune { key: int, label: string, value: float, low: float, high: float, readout: string, used: bool }
 export struct Side { name: string, swatch: color, leds: int, after: int, width: int }
@@ -95,7 +96,10 @@ export component App inherits Window {
     in property <[string]> swatch-names;
     in property <[Tune]> tunes;
     in property <[Side]> sides;
-    in-out property <int> page;     // 0 normal, 1 advanced, 2 corners
+    in-out property <int> page;     // 0 normal, 1 advanced, 2 corners, 3 help
+    in property <[Check]> checks;
+    in property <string> note;
+    in property <string> version;
     in-out property <bool> at-startup;
 
     callback set-mode(int);
@@ -107,6 +111,10 @@ export component App inherits Window {
     callback set-corner(int, int, int);
     callback set-page(int);
     callback set-startup(bool);
+    callback check-again();
+    callback flash();
+    callback reset-all();
+    callback copy-report();
 
     // ---- stage: the dark wall with both monitors on it ----
     stage := Rectangle {
@@ -283,6 +291,29 @@ export component App inherits Window {
         }
     }
 
+    // ---- help: what is wrong, in plain words ----
+    if root.page == 3: VerticalLayout {
+        x: 24px; y: 428px; width: 852px;
+        spacing: 10px;
+        for check in root.checks: HorizontalLayout {
+            spacing: 12px;
+            height: 24px;
+            Text { width: 70px; text: check.name; vertical-alignment: center; font-weight: 600; }
+            Text { width: 80px; text: check.fine ? "OK" : "Problem"; color: check.fine ? #5fd38d : #ffc46b; vertical-alignment: center; }
+            Text { horizontal-stretch: 1; text: check.found; color: Ink.muted; vertical-alignment: center; overflow: elide; }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Chip { text: "Check again"; clicked => { root.check-again(); } }
+            Chip { text: "Flash the lights"; clicked => { root.flash(); } }
+            Chip { text: "Copy report"; clicked => { root.copy-report(); } }
+            Chip { text: "Reset all settings"; clicked => { root.reset-all(); } }
+        }
+        Text { text: root.note; color: Ink.muted; }
+    }
+    if root.page == 3: Text { x: 24px; y: 652px; text: "Spill " + root.version; color: Ink.muted; }
+
     // ---- footer ----
     if root.page == 0: CheckBox {
         x: 24px; y: 646px;
@@ -293,6 +324,7 @@ export component App inherits Window {
     HorizontalLayout {
         width: self.preferred-width; x: parent.width - self.width - 24px; y: 640px; height: 36px;
         spacing: 8px;
+        Chip { quiet: true; selected: root.page == 3; text: root.page == 3 ? "Close help" : "Help"; clicked => { root.set-page(root.page == 3 ? 0 : 3); } }
         Chip { quiet: true; selected: root.page == 2; text: root.page == 2 ? "Done lining up" : "Line up corners"; clicked => { root.set-page(root.page == 2 ? 0 : 2); } }
         Chip { quiet: true; selected: root.page == 1; text: root.page == 1 ? "Close advanced" : "Advanced"; clicked => { root.set-page(root.page == 1 ? 0 : 1); } }
     }

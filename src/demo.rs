@@ -69,6 +69,7 @@ pub fn run(folder: &str) -> anyhow::Result<()> {
             device: "Listening to Speakers".into(),
             settings: s.clone(),
             status: String::new(),
+            ..Default::default()
         };
         app.set_page(page);
         show_settings(&app, &s);

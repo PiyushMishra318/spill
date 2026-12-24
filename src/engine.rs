@@ -18,6 +18,10 @@ pub struct State {
     pub sound: Sound,
     pub device: String,
     pub status: String,
+    /// COM port of the strip, once found.
+    pub port: String,
+    /// Set to run the red, green, blue light test.
+    pub flash: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -209,6 +213,7 @@ const INFO_QUERY: [u8; 7] = [0xAA, 0x55, 0x00, 0x00, 0x00, 0x0D, 0x0A];
 
 fn drive(shared: &Shared) -> Result<()> {
     let mut port = open_strip()?;
+    shared.state.lock().unwrap().port = port.name().unwrap_or_default();
     let mut screens: Option<Screens> = None;
     let mut frames = [Frame { w: 1, h: 1, rgb: vec![0; 3] }, Frame { w: 1, h: 1, rgb: vec![0; 3] }];
     let mut player = Player::default();
@@ -256,7 +261,16 @@ fn drive(shared: &Shared) -> Result<()> {
                 _ => correct(c, s.gamma, s.warmth),
             })
             .collect();
-        let packet = frame(&bytes);
+        // the light test: a second each of red, green and blue
+        let flash = shared.state.lock().unwrap().flash.map(|at| at.elapsed().as_secs() as usize);
+        let packet = match flash {
+            Some(second @ 0..3) => {
+                let mut c = [0u8; 3];
+                c[second] = 160;
+                frame(&[c; LEDS])
+            }
+            _ => frame(&bytes),
+        };
         // an unchanged picture only needs a keep-alive
         if packet != sent || sent_at.elapsed() > Duration::from_millis(250) {
             port.write_all(&packet)?;

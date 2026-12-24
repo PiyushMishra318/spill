@@ -6,6 +6,7 @@
 mod capture;
 mod demo;
 mod engine;
+mod help;
 mod logic;
 
 use logic::*;
@@ -375,6 +376,54 @@ fn main() -> anyhow::Result<()> {
                 change(&|s| s.mode = back);
             }
             app.set_page(page);
+            if page == 3 {
+                app.set_note("".into());
+                app.invoke_check_again();
+            }
+        });
+    }
+    app.set_version(env!("CARGO_PKG_VERSION").into());
+    {
+        let (shared, weak) = (shared.clone(), app.as_weak());
+        app.on_check_again(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let rows: Vec<Check> = help::checks(&shared.state.lock().unwrap())
+                .into_iter()
+                .map(|(name, fine, found)| Check { name: name.into(), fine, found: found.into() })
+                .collect();
+            app.set_checks(ModelRc::new(VecModel::from(rows)));
+        });
+    }
+    {
+        let (shared, weak) = (shared.clone(), app.as_weak());
+        app.on_flash(move || {
+            shared.state.lock().unwrap().flash = Some(std::time::Instant::now());
+            if let Some(app) = weak.upgrade() {
+                app.set_note("The strip should show red, then green, then blue.".into());
+            }
+        });
+    }
+    {
+        let (shared, weak) = (shared.clone(), app.as_weak());
+        app.on_copy_report(move || {
+            let copied = help::copy_report(&shared.state.lock().unwrap());
+            if let Some(app) = weak.upgrade() {
+                app.set_note(if copied { "Copied. Paste it into a message to whoever is helping you." } else { "Could not copy the report." }.into());
+            }
+        });
+    }
+    {
+        let (change, weak) = (change.clone(), app.as_weak());
+        // asks twice, because it forgets the corner line-up
+        let armed = Cell::new(false);
+        app.on_reset_all(move || {
+            let Some(app) = weak.upgrade() else { return };
+            if armed.replace(!armed.get()) {
+                change(&|s| *s = Settings::default());
+                app.set_note("Everything is back to how it was on day one.".into());
+            } else {
+                app.set_note("This also forgets your corner line-up. Click again to reset.".into());
+            }
         });
     }
     app.on_set_startup(|on| {
